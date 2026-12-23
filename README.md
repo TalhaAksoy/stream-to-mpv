@@ -13,12 +13,16 @@
 ## Features
 
 - **Inline Player Control Bar Button:** Integrates seamlessly next to the Settings / Subtitles / Fullscreen icons on YouTube, JWPlayer, Video.js, ArtPlayer, Plyr, and DPlayer. Falls back to a clean floating bottom-right control pill on custom players.
-- **Resolution Selector Menu:** Choose **4K (2160p), 2K (1440p), 1080p, 720p, 480p, 360p, Auto (Best Quality)**, or **Audio Only** right before launching `mpv`.
+- **Resolution Selector Panel:** A panel slides up from the bottom of the player. Choose **4K (2160p), 2K (1440p), 1080p, 720p, 480p, 360p, Auto (Best Quality)**, or **Audio Only** right before launching `mpv`.
 - **Iframe & Anime/Movie Embed Support:** Captures disguised HLS playlists (e.g., `/hls/.../master.txt`), rotating signed `.m3u8` tokens, `302`-redirected CDN links, and multi-quality `.mp4` / HLS sources inside cross-origin `<iframe>` embeds (**OK.ru, VK, Mail.ru, Sibnet, Dailymotion**, Alucard, Tau Video, Vidmoly, etc.) across both macOS and Android.
 - **YouTube SABR `403`-Safe Playback (macOS & Android):**
   - On **macOS**, prioritizes HLS (`m3u8`) formats via `mpv` + `yt-dlp` for smooth 1080p60/4K playback without closing.
   - On **Android**, extracts YouTube's direct HLS Master `.m3u8` stream in-browser so `mpv-android` plays video + audio directly without requiring `yt-dlp`.
 - **Disguised & Extensionless HLS Detection:** Finds playlists that hide behind URLs without an extension and a generic MIME type (e.g. `/w/<token>` served as `application/octet-stream` with segments disguised as `.jpeg`) by verifying the `#EXTM3U` signature *inside the player's own frame* (same Referer/origin as the player). It also reads the real source directly from **JWPlayer** player objects (tested), with best-effort readers for Video.js, ArtPlayer, DPlayer, Clappr and Plyr, so encrypted-config wrapper embeds work too.
+- **Continue Where You Left Off:** The external player starts at the second the page's video was at (live streams, ads and the first 10 seconds start normally).
+- **Remembers Your Quality:** The quality you picked last becomes the large button of the next video.
+- **mpv Queue (desktop):** While an mpv window opened by the extension is running, **Add to mpv queue** appends the next video to it instead of opening a second window.
+- **Right-Click Menu (desktop):** **Open link in mpv** on any link and **Open video in mpv…** on a video.
 - **Choose Your Player:** Desktop: **mpv** or **VLC**. Android: **mpv**, **VLC**, **MX Player**, **Just Player**, or **"Ask every time"** (Android app chooser). The on-video menu always offers **Open in VLC** and **Open with…** as alternatives on Android.
 - **Zero-Configuration Setup:** No manual Extension ID copying or JSON editing — running `make` installs and verifies everything automatically.
 
@@ -81,7 +85,7 @@ Running `make` automatically:
 2. Installs the native host script to `~/Library/Application Support/StreamToMpv/mpv_host.py` (no folder is created at the top of your home folder).
 3. Registers Native Messaging manifests for the installed browsers among Chrome, Chromium, Brave, Edge, Vivaldi, Arc, Opera, and Firefox (without asking for an Extension ID) and verifies the handshake. Installed a new browser later? Run `make` again.
 
-> **Updating:** Store updates only update the extension. Fixes in the native host (for example the VLC + YouTube fixes) arrive when you pull the latest code and run `make` again (`make host` reinstalls only the host). Versions up to 1.2.1 installed the host to `~/mpv_host`; running `make` again moves it and removes that folder.
+> **Updating:** Store updates only update the extension. If the native host is too old for the new version, a page opens after the update and shows the steps. Changes in the native host (for example resume and the mpv queue in 1.3.0) arrive when you pull the latest code and run `make` again (`make host` reinstalls only the host). Versions up to 1.2.1 installed the host to `~/mpv_host`; running `make` again moves it and removes that folder.
 >
 > **Uninstalling:** `make uninstall` removes the native host and every browser registration it created. mpv, VLC and yt-dlp are left installed.
 
@@ -132,6 +136,8 @@ Running `make` automatically:
 
 - **Selecting Resolution:** Click **`▶ mpv`** on the bottom-right control bar -> pick **`1080p`**, **`720p`**, **`Auto (Best Quality)`**, or **`Audio Only`**. The browser video pauses automatically while `mpv` opens.
 - **Anime & Embed Sites:** Many embed players show a static poster/ad overlay before requesting the real `.m3u8` / `.mp4` manifest. Press Play once on the video so the stream loads, then click **`▶ mpv`**.
+- **Watching several episodes:** Open the first one in mpv, then press **`▶ mpv`** → **Add to mpv queue** on the next ones. If mpv was closed meanwhile, the video opens in a new window. The queue is not offered when your own `mpv.conf` sets `input-ipc-server`.
+- **Wrong video opened?** When a tab has more than one video, the toolbar popup lists them so you can pick the right one (desktop). **Copy video link** in the panel copies the stream address.
 - **Choosing mpv or VLC:** Open the toolbar popup and pick **Player** (desktop) or **Android player**. On desktop Firefox, press **Allow desktop player** once to grant the native-messaging permission.
 - **Toolbar Popup:** Click the extension icon in the browser toolbar to check connection status (`mpv Ready` / `Android Ready`) or toggle `Auto-open videos` (off by default). Under `Ignored stream domains` you can list hosts whose streams should never be captured (common ad servers are always ignored).
 

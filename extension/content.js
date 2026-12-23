@@ -317,6 +317,29 @@
       white-space: normal;
     }
 
+    .mpv-sheet-loading {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      min-height: 104px;
+      font-size: 14px;
+      color: #c3c9d6;
+    }
+
+    .mpv-spinner {
+      width: 20px;
+      height: 20px;
+      border: 2.5px solid rgba(255, 255, 255, 0.18);
+      border-top-color: #b26fd0;
+      border-radius: 50%;
+      animation: mpv-spin 0.8s linear infinite;
+    }
+
+    @keyframes mpv-spin {
+      to { transform: rotate(360deg); }
+    }
+
     .mpv-menu-divider {
       height: 1px;
       background: rgba(255, 255, 255, 0.1);
@@ -1256,10 +1279,15 @@
   // menü öğesine sayfada dokunduğu için intent gerçek bir kullanıcı hareketiyle açılır.
   chrome.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {
     if (message?.type !== "OPEN_PLAYER_MENU") return false;
+    // Sağ tıklanan video biliniyorsa onun butonu, yoksa görünen ilk buton
+    const clicked = message.srcUrl
+      ? [...trackedVideos].find((v) => v.isConnected && (v.currentSrc === message.srcUrl || v.src === message.srcUrl))
+      : null;
     const hosts = [...document.querySelectorAll("[data-mpv-control-host]")];
     const visible = hosts.filter((h) => h.shadowRoot?.querySelector(".mpv-root.visible"));
     const target = (visible.length > 0 ? visible : hosts)[0];
-    const trigger = target?.shadowRoot?.querySelector(".mpv-trigger");
+    const trigger =
+      (clicked && videoRegistry.get(clicked)?.triggerBtn) || target?.shadowRoot?.querySelector(".mpv-trigger");
     // Bu frame'de oynatıcı yoksa yanıt verme; başka bir frame (örn. gömülü oynatıcı iframe'i) yanıtlasın
     if (!trigger) return false;
     trigger.click();
@@ -1375,7 +1403,8 @@
   }
 
   function sendMessageWithDeadline(message, ms = 8000) {
-    return withDeadline(chrome.runtime.sendMessage(message), ms, null);
+    // Eklenti güncellenip sayfa yenilenmediyse sendMessage senkron hata fırlatır; o da null sayılır
+    return withDeadline(new Promise((resolve) => resolve(chrome.runtime.sendMessage(message))), ms, null);
   }
 
   // Bazı sunucular HLS parçalarını resim CDN'lerinde sahte bir resim başlığıyla saklar (ör. TikTok görsel CDN'i:
@@ -1622,9 +1651,61 @@
   };
   let currentPlayerLabel = "mpv";
 
+  // Kullanıcının son seçtiği kalite ("best" ya da yükseklik); sonraki videoda büyük buton olarak öne çıkar
+  let lastResolution = "best";
+
+  function rememberResolution(value) {
+    lastResolution = value;
+    try {
+      chrome.storage.local.set({ lastResolution: value })?.catch?.(() => {});
+    } catch {
+      // Eklenti bağlamı geçersiz (güncellendi); yalnızca bu sayfada hatırlanır
+    }
+  }
+
+  /** Öne çıkacak seçenek: son seçilen kalite, bu videoda yoksa altındaki en yakını; o da yoksa en iyi kalite. */
+  function pickPrimaryValue(heights) {
+    const wanted = parseInt(lastResolution, 10);
+    if (!(wanted > 0) || heights.length === 0) return "best";
+    const best = Math.max(...heights);
+    const nearest = Math.max(0, ...heights.filter((h) => h <= wanted));
+    return nearest > 0 && (nearest === wanted || nearest < best) ? String(nearest) : "best";
+  }
+
+  const RESUME_MIN_SECONDS = 10; // Akışı başlatmak için basılan ilk birkaç saniye "izlenmiş" sayılmaz
+  const RESUME_END_MARGIN_SECONDS = 15;
+
+  /** Sayfadaki videonun kaldığı saniye; canlı yayın, reklam, videonun başı veya sonu için 0. */
+  function getResumeSeconds(video, meta) {
+    const { currentTime, duration } = video;
+    if (!Number.isFinite(currentTime) || !Number.isFinite(duration)) return 0;
+    if (currentTime < RESUME_MIN_SECONDS || duration - currentTime < RESUME_END_MARGIN_SECONDS) return 0;
+    // Bazı oynatıcılar canlı yayında sonsuz yerine sürekli uzayan bir süre bildirir
+    if (meta.durationGrowth >= 3) return 0;
+    try {
+      if (video.closest(AD_CONTAINER_SELECTOR)) return 0;
+    } catch {
+      // Yoksay
+    }
+    return Math.floor(currentTime);
+  }
+
+  /** Intent'e başlangıç konumunu ekler ("i." = int, milisaniye; mpv, VLC, MX ve Just Player aynı adı okur). */
+  function intentWithPosition(intentUri, seconds) {
+    return seconds > 0 ? intentUri.replace(/;end;?$/, `;i.position=${seconds * 1000}$&`) : intentUri;
+  }
+
+  function formatClock(seconds) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const pad = (n) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(seconds % 60)}` : `${m}:${pad(seconds % 60)}`;
+  }
+
   async function refreshPlayerLabel(isAndroid) {
     try {
-      const data = await chrome.storage.local.get(["player", "androidPlayer"]);
+      const data = await chrome.storage.local.get(["player", "androidPlayer", "lastResolution"]);
+      if (/^(best|\d{3,4})$/.test(data.lastResolution || "")) lastResolution = data.lastResolution;
       const key = isAndroid ? data.androidPlayer : data.player;
       currentPlayerLabel = PLAYER_LABELS[key] || "mpv";
     } catch {
@@ -1776,17 +1857,33 @@
       }
     }
 
+    // Her açılış / kapanışta artar; arama sürerken panel kapatıldıysa geç gelen sonuç paneli yeniden doldurmaz
+    let sheetToken = 0;
+
     function openMenu() {
+      sheetToken++;
       menuEl.classList.add("open");
       scrimEl.classList.add("open");
       rootEl.classList.add("menu-open", "visible");
       showPopoverSafe(scrimEl);
-      menuItemsEl.scrollTop = 0;
       menuEl.focus({ preventScroll: true });
+      return sheetToken;
+    }
+
+    function showSheetLoading() {
+      menuEl.setAttribute("aria-busy", "true");
+      const loading = document.createElement("div");
+      loading.className = "mpv-sheet-loading";
+      loading.setAttribute("role", "status");
+      const spinner = document.createElement("span");
+      spinner.className = "mpv-spinner";
+      loading.append(spinner, "Looking for the video…");
+      menuItemsEl.replaceChildren(loading);
     }
 
     function closeMenu() {
       const hadFocus = menuEl.contains(shadow.activeElement);
+      if (menuEl.classList.contains("open")) sheetToken++;
       menuEl.classList.remove("open");
       scrimEl.classList.remove("open");
       rootEl.classList.remove("menu-open");
@@ -1869,6 +1966,7 @@
       toastEl,
       mode: "floating",
       lastActivityAt: Date.now(),
+      durationGrowth: 0,
       toastTimer: null,
       closeMenu,
       repositionOpenPanels
@@ -1886,6 +1984,30 @@
       meta.toastTimer = setTimeout(() => {
         hideToast();
       }, durationMs);
+    }
+
+    /** Panoya kopyalar. Clipboard API'si http sayfalarda ve gömme iframe'lerde kapalıdır; orada eski yöntem çalışır. */
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Aşağıdaki yedek yöntemi dene
+      }
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.readOnly = true;
+      area.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;";
+      menuEl.appendChild(area);
+      try {
+        area.focus({ preventScroll: true });
+        area.select();
+        return document.execCommand("copy");
+      } catch {
+        return false;
+      } finally {
+        area.remove();
+      }
     }
 
     async function shareOrCopyStreamUrl(streamUrl) {
@@ -1914,15 +2036,16 @@
         }
       }
 
-      try {
-        await navigator.clipboard.writeText(streamUrl);
+      if (await copyText(streamUrl)) {
         showToast("Stream URL copied! Open mpv-android -> Open URL", "success", 3800);
-      } catch {
+      } else {
         showToast("Use the extension toolbar icon -> Share Stream", "info", 3800);
       }
     }
 
-    async function launchWithResolution(preferredResolution, labelText) {
+    async function launchWithResolution(preferredResolution, labelText, enqueue = false) {
+      // Sıradaki bölüm baştan başlar; doğrudan açılan video sayfada kaldığı yerden devam eder
+      const startPosition = enqueue ? 0 : getResumeSeconds(video, meta);
       closeMenu();
       triggerBtn.disabled = true;
       badgeEl.textContent = "...";
@@ -1934,6 +2057,8 @@
           type: "OPEN_FROM_VIDEO_OVERLAY",
           preferredResolution,
           clientHandlesAndroidIntent: true,
+          startPosition,
+          enqueue,
           ...context
         }, 45000);
 
@@ -1945,7 +2070,7 @@
         if (response?.ok) {
           if (response.intentUri) {
             const tempLink = document.createElement("a");
-            tempLink.href = response.intentUri;
+            tempLink.href = intentWithPosition(response.intentUri, startPosition);
             tempLink.target = "_blank";
             tempLink.rel = "noopener noreferrer";
             shadow.appendChild(tempLink);
@@ -1957,7 +2082,12 @@
           } catch {
             // Yoksay
           }
-          showToast(`Opening in ${currentPlayerLabel} (${labelText})`, "success", 2600);
+          const from = response.startPosition > 0 ? ` from ${formatClock(response.startPosition)}` : "";
+          showToast(
+            response.queued ? "Added to the mpv queue" : `Opening in ${currentPlayerLabel} (${labelText})${from}`,
+            "success",
+            2600
+          );
         } else {
           showToast(response?.errorMessage || `Could not open in ${currentPlayerLabel}.`, "error", 4200);
         }
@@ -1992,6 +2122,7 @@
       appendOptionLabels(link, label, tag);
       link.addEventListener("click", (ev) => {
         // ev.preventDefault() ÇAĞRILMAMALI: tarayıcının doğal intent:// navigasyonu kullanılır
+        link.href = intentWithPosition(href, getResumeSeconds(video, meta));
         ev.stopPropagation();
         try {
           if (!video.paused) video.pause();
@@ -2005,18 +2136,14 @@
 
     function renderResolutionItems(heights, mode, isAndroid = false, androidIntents = {}, streamUrls = {}, extras = {}) {
       menuItemsEl.replaceChildren();
+      menuItemsEl.scrollTop = 0;
+      menuEl.removeAttribute("aria-busy");
 
       // Uzantısız / octet-stream HLS (örn. /w/<token>): mpv-android'in FFmpeg'i bunu HLS olarak açmaz ve
       // intent ile seçenek iletilemez. VLC içerikten algıladığı için öne çıkar.
       const altIntents = extras?.altIntents || {};
       // mpv-android (FFmpeg uzantı kontrolü) ve Just Player (ExoPlayer, intent MIME'ı video/*) bu akışı açamaz;
       // VLC ve MX Player içerikten tanır (emülatörde doğrulandı). MX Pro doğrulanmadı.
-      if (extras?.note) {
-        const note = document.createElement("div");
-        note.className = "mpv-menu-note";
-        note.textContent = extras.note;
-        menuItemsEl.appendChild(note);
-      }
       const recommendVlc =
         isAndroid && extras?.disguisedHls && !["vlc", "mx"].includes(extras?.androidPlayer) && altIntents.vlc;
       if (recommendVlc) {
@@ -2036,14 +2163,26 @@
         menuItemsEl.appendChild(div);
       }
 
-      const options = [{ value: "best", label: isAndroid ? `Open in ${currentPlayerLabel}` : "Auto (Best Quality)", tag: "BEST" }];
-
       const list = Array.isArray(heights) && heights.length > 0 ? heights : [];
+      // Android YouTube'daki 360p hızlı MP4'tür, kalite tercihi değildir: ne hatırlanır ne de öne çıkarılır
+      const canRemember = mode !== "youtube_hls";
+      const primaryValue = canRemember && !recommendVlc ? pickPrimaryValue(list) : "best";
+
+      const options = [{ value: "best", label: isAndroid ? `Open in ${currentPlayerLabel}` : "Auto (Best Quality)", tag: "BEST" }];
       for (const h of list) {
         const info = RESOLUTION_LABELS[h] || { label: `${h}p`, tag: h >= 1080 ? "HD" : "" };
         // Android YouTube: 360p tek dosya MP4'tür, HLS'den çok daha hızlı başlar
         const tag = isAndroid && mode === "youtube_hls" && h === 360 ? "FAST" : info.tag;
-        options.push({ value: String(h), label: info.label, tag });
+        const option = { value: String(h), label: info.label, tag };
+        if (option.value === primaryValue) {
+          options.unshift({
+            ...option,
+            label: isAndroid ? `Open in ${currentPlayerLabel} · ${info.label}` : info.label,
+            tag: "LAST USED"
+          });
+        } else {
+          options.push(option);
+        }
       }
 
       if (!isAndroid && mode === "ytdl") {
@@ -2055,8 +2194,9 @@
       gridEl.className = "mpv-res-grid";
 
       for (const opt of options) {
-        const isResolution = /^\d+$/.test(opt.value);
-        const itemClass = opt.value === "best" && !recommendVlc ? "mpv-item primary" : "mpv-item";
+        const isPrimary = opt.value === primaryValue && !recommendVlc;
+        const isResolution = !isPrimary && /^\d+$/.test(opt.value);
+        const itemClass = isPrimary ? "mpv-item primary" : "mpv-item";
         const parentEl = isResolution ? gridEl : menuItemsEl;
         if (isResolution && !gridEl.isConnected) menuItemsEl.appendChild(gridEl);
         const directIntentUri = isAndroid ? (androidIntents?.[opt.value] || androidIntents?.best || "") : "";
@@ -2073,6 +2213,8 @@
 
           itemLink.addEventListener("click", (ev) => {
             // ÖNEMLİ: ev.preventDefault() ÇAĞRILMAMALIDIR; tarayıcının doğal intent:// navigasyonuna izin ver!
+            itemLink.href = intentWithPosition(directIntentUri, getResumeSeconds(video, meta));
+            if (canRemember) rememberResolution(opt.value);
             ev.stopPropagation();
             try {
               if (!video.paused) video.pause();
@@ -2097,6 +2239,7 @@
         itemBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
+          if (opt.value !== "audio") rememberResolution(opt.value);
           launchWithResolution(opt.value, opt.label);
         });
 
@@ -2128,6 +2271,61 @@
         });
         menuItemsEl.appendChild(shareBtn);
       }
+
+      // Masaüstü ek seçenekleri
+      const extraRows = [];
+      if (!isAndroid && extras?.queueActive) {
+        const quality = primaryValue === "best" ? "BEST" : `${primaryValue}p`;
+        extraRows.push(["Add to mpv queue", quality, () => launchWithResolution(primaryValue, quality, true)]);
+      }
+      if (!isAndroid && streamUrls?.best) {
+        extraRows.push([
+          "Copy video link",
+          "",
+          async () => {
+            const copied = await copyText(streamUrls.best);
+            showToast(copied ? "Video link copied" : "The browser blocked copying the link.", copied ? "success" : "error");
+          }
+        ]);
+      }
+      if (extraRows.length > 0) {
+        const divider = document.createElement("div");
+        divider.className = "mpv-menu-divider";
+        menuItemsEl.appendChild(divider);
+      }
+      for (const [label, tag, onClick] of extraRows) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "mpv-item";
+        appendOptionLabels(row, label, tag);
+        row.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onClick();
+        });
+        menuItemsEl.appendChild(row);
+      }
+
+      if (extras?.note) showSheetNote(extras.note);
+    }
+
+    /** Uyarıyı listenin başına ekler. Panel alta yapışık olduğu için yukarı doğru uzar, butonlar yerinden oynamaz. */
+    function showSheetNote(text) {
+      const note = document.createElement("div");
+      note.className = "mpv-menu-note";
+      note.textContent = text;
+      menuItemsEl.prepend(note);
+    }
+
+    /** Harici oynatıcının bu akışı açamayacağı bilinen durumlar için uyarı metni; sorun yoksa "". */
+    async function findPlaybackWarning(streamUrl, isAndroid) {
+      if (await withDeadline(hasImageHostedSegments(streamUrl), 7000, false)) {
+        return "This server hides the video inside images, so external players can't play it. Pick another server on the site (e.g. Vidstream).";
+      }
+      if (isAndroid && (await withDeadline(requiresReferer(streamUrl), 9000, false))) {
+        return "This server only answers requests with its player's Referer, which Android players can't get from the browser. It opens only if you added the Referer rule to mpv-android's mpv.conf or VLC's options once (see the README).";
+      }
+      return "";
     }
 
     // Ana "mpv" butonuna basıldığında çözünürlük menüsünü aç/kapat
@@ -2141,6 +2339,13 @@
       }
 
       hideToast();
+      // Panel hemen açılır; video aranırken bekleme göstergesi durur
+      const token = openMenu();
+      const isCurrent = () => token === sheetToken;
+      showSheetLoading();
+      const queueStatus = /Android/i.test(navigator.userAgent)
+        ? Promise.resolve(null)
+        : sendMessageWithDeadline({ type: "GET_QUEUE_STATUS" }, 1500);
       await withDeadline(refreshPlayerLabel(/Android/i.test(navigator.userAgent)), 1500, null);
       const menuHeaderLabel = shadow.querySelector(".mpv-menu-header span");
       if (menuHeaderLabel) {
@@ -2193,9 +2398,8 @@
         Boolean(embedProvider) &&
         (mode === "ytdl" || (heights.length === 0 && embedProvider !== "sibnet"));
 
+      if (!isCurrent()) return;
       if (needsAndroidExtract || needsDesktopEmbedExtract) {
-        badgeEl.textContent = "...";
-        triggerBtn.disabled = true;
         try {
           const extracted = await withDeadline(
             extractEmbedStreamInPage(window.location.href, { isAndroid }),
@@ -2247,9 +2451,6 @@
           }
         } catch {
           // Hata olursa mevcut algılanan akış listesiyle devam et
-        } finally {
-          badgeEl.textContent = "mpv";
-          triggerBtn.disabled = false;
         }
       }
 
@@ -2257,9 +2458,8 @@
       // yapılandırmalı JWPlayer gömmeleri) bu frame içinde oynatıcıdan bağımsız keşif yap.
       const stillNoStream = isAndroid ? !androidIntents.best : mode === "ytdl";
       const skipDiscovery = !isAndroid && Boolean(extractYouTubeVideoId(window.location.href));
+      if (!isCurrent()) return;
       if (stillNoStream && !skipDiscovery) {
-        badgeEl.textContent = "...";
-        triggerBtn.disabled = true;
         try {
           const discovered = await withDeadline(discoverStreamInFrame(video), 12000, null);
           if (discovered?.streamUrl) {
@@ -2280,28 +2480,16 @@
               streamUrls = regRes.streamUrls || { best: regRes.streamUrl || discovered.streamUrl };
               mode = heights.length > 0 ? "hls_master" : "direct";
             } else if (regRes?.statusCode === "UNSUPPORTED_STREAM") {
-              showToast(regRes.errorMessage || "Unsupported stream (DRM).", "error", 4200);
+              if (isCurrent()) showToast(regRes.errorMessage || "Unsupported stream (DRM).", "error", 4200);
               return;
             }
           }
         } catch {
           // Keşif başarısızsa mevcut duruma göre devam et
-        } finally {
-          badgeEl.textContent = "mpv";
-          triggerBtn.disabled = false;
         }
       }
 
-      if (!menuExtras.note && streamUrls?.best && mode !== "youtube_hls" && mode !== "ytdl") {
-        if (await withDeadline(hasImageHostedSegments(streamUrls.best), 7000, false)) {
-          menuExtras.note =
-            "This server hides the video inside images, so external players can't play it. Pick another server on the site (e.g. Vidstream).";
-        } else if (isAndroid && (await withDeadline(requiresReferer(streamUrls.best), 9000, false))) {
-          menuExtras.note =
-            "This server only answers requests with its player's Referer, which Android players can't get from the browser. It opens only if you added the Referer rule to mpv-android's mpv.conf or VLC's options once (see the README).";
-        }
-      }
-
+      if (!isCurrent()) return;
       if (isAndroid && !androidIntents.best) {
         showToast(
           ytVideoId
@@ -2313,8 +2501,15 @@
         return;
       }
 
+      menuExtras.queueActive = Boolean((await queueStatus)?.active);
+      if (!isCurrent()) return;
       renderResolutionItems(heights, mode, isAndroid, androidIntents, streamUrls, menuExtras);
-      openMenu();
+
+      // Uyarı denetimleri saniyeler sürebilir; seçenekler bekletilmez, uyarı bulunursa sonradan eklenir
+      if (!menuExtras.note && streamUrls?.best && mode !== "youtube_hls" && mode !== "ytdl") {
+        const warning = await findPlaybackWarning(streamUrls.best, isAndroid);
+        if (warning && isCurrent()) showSheetNote(warning);
+      }
     });
 
     // Oynatıcının kendi tıklama/dokunma/kısayol olaylarının tetiklenmesini engelle
@@ -2359,6 +2554,25 @@
       meta.lastActivityAt = Date.now();
       updateWidgetPlacement(meta);
     };
+
+    let lastDuration = 0;
+    video.addEventListener(
+      "durationchange",
+      () => {
+        const { duration } = video;
+        if (Number.isFinite(duration) && lastDuration > 0 && duration > lastDuration + 0.5) meta.durationGrowth++;
+        lastDuration = Number.isFinite(duration) ? duration : 0;
+      },
+      { passive: true }
+    );
+    video.addEventListener(
+      "emptied",
+      () => {
+        meta.durationGrowth = 0;
+        lastDuration = 0;
+      },
+      { passive: true }
+    );
 
     video.addEventListener("play", markActivity, { passive: true });
     video.addEventListener("playing", markActivity, { passive: true });

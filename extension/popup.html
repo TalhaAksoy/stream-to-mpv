@@ -198,6 +198,29 @@
       color: #85c1e9;
     }
 
+    .stream-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 190px;
+      overflow-y: auto;
+    }
+
+    .stream-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      text-align: left;
+    }
+
+    .stream-row small {
+      color: var(--text-secondary);
+      font-weight: 400;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .blocklist summary {
       cursor: pointer;
       font-size: 12.5px;
@@ -257,7 +280,14 @@
     </button>
   </div>
 
+  <div id="streamListCard" class="card" hidden>
+    <p class="hint-text">Wrong video? Pick one of the videos found in this tab:</p>
+    <div id="streamList" class="stream-list"></div>
+  </div>
+
   <div id="statusBanner" class="status-banner" role="status" aria-live="polite"></div>
+
+  <button id="updateGuideBtn" class="btn" type="button" hidden>Show me how to update</button>
 
   <div class="card">
     <label class="toggle-row" id="desktopPlayerRow">

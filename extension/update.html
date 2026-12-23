@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>One more step — Stream to mpv</title>
+  <link rel="icon" href="icons/icon-32.png">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      padding: 48px 20px;
+      background: #0f1117;
+      color: #f0f3f8;
+      font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    main { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+    header { display: flex; align-items: center; gap: 14px; }
+    header img { width: 48px; height: 48px; }
+    h1 { font-size: 25px; line-height: 1.25; }
+    h2 { font-size: 17px; }
+    p, li { color: #c3c9d6; }
+    [hidden] { display: none !important; }
+
+    .status { padding: 14px 16px; border-radius: 10px; font-weight: 600; }
+    .status.pending { background: rgba(243, 156, 18, 0.14); border: 1px solid rgba(243, 156, 18, 0.45); color: #f8c471; }
+    .status.done { background: rgba(46, 204, 113, 0.16); border: 1px solid rgba(46, 204, 113, 0.45); color: #82e0aa; }
+
+    ol { padding-left: 22px; display: flex; flex-direction: column; gap: 18px; }
+    li::marker { color: #b26fd0; font-weight: 700; }
+
+    .command { display: flex; gap: 8px; margin-top: 8px; }
+    .command code {
+      flex: 1;
+      min-width: 0;
+      padding: 11px 14px;
+      overflow-x: auto;
+      white-space: pre;
+      border-radius: 8px;
+      background: #181b24;
+      border: 1px solid #2e3446;
+      color: #f0f3f8;
+      font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    button {
+      padding: 0 16px;
+      border: none;
+      border-radius: 8px;
+      background: #8e44ad;
+      color: #ffffff;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button:hover { background: #9b59b6; }
+    button:focus-visible, summary:focus-visible { outline: 2px solid #d7bde2; outline-offset: 2px; }
+    details { padding: 14px 16px; border-radius: 10px; background: #181b24; border: 1px solid #2e3446; }
+    summary { cursor: pointer; font-weight: 600; }
+    details p { margin-top: 8px; }
+    ul { padding-left: 20px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon-128.png" alt="">
+      <h1>Stream to mpv was updated.<br>One more step on this computer.</h1>
+    </header>
+
+    <div id="status" class="status pending" role="status" aria-live="polite">Waiting for the update… this page notices it by itself.</div>
+
+    <section id="steps">
+      <p>The browser updated the extension, but it cannot update the small helper that starts mpv / VLC. Your videos keep opening without this; you need it for the new features.</p>
+      <ol style="margin-top: 18px">
+        <li>Open a terminal in the <strong>stream-to-mpv</strong> folder you installed from.</li>
+        <li>
+          Run this command:
+          <div class="command">
+            <code id="updateCmd">git pull &amp;&amp; make</code>
+            <button type="button" data-copy="updateCmd">Copy</button>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <details id="noFolder">
+      <summary>I don't have that folder anymore</summary>
+      <p>Run this in any terminal. It downloads the project again and installs the helper:</p>
+      <div class="command">
+        <code id="cloneCmd">git clone https://github.com/TalhaAksoy/stream-to-mpv.git &amp;&amp; cd stream-to-mpv &amp;&amp; make</code>
+        <button type="button" data-copy="cloneCmd">Copy</button>
+      </div>
+    </details>
+
+    <section>
+      <h2>What you get</h2>
+      <ul>
+        <li>Videos continue where you left off on the page.</li>
+        <li>Add the next episode to the mpv window that is already open.</li>
+      </ul>
+    </section>
+  </main>
+  <script type="module" src="update.js"></script>
+</body>
+</html>

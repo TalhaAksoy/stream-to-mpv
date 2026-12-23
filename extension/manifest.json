@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Stream to mpv",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -28,7 +28,8 @@
     "webRequest",
     "storage",
     "tabs",
-    "nativeMessaging"
+    "nativeMessaging",
+    "contextMenus"
   ],
   "host_permissions": [
     "http://*/*",

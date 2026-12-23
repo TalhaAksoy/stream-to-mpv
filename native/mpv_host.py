@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -32,7 +34,9 @@ CHROME_EXT_ORIGIN_REGEX = re.compile(r"^chrome-extension://[a-p]{32}/?$")
 GECKO_EXT_ID = "stream-to-mpv@talha.dev"
 
 # Host sürümü (eklenti eski bir ~/mpv_host kopyasını ping ile tespit edebilsin diye)
-HOST_VERSION = "1.2.2"
+HOST_VERSION = "1.3.0"
+# Eklentinin sürüm numarası karşılaştırmadan sorabildiği yetenekler
+HOST_FEATURES = ("start_position", "queue")
 
 # İzin verilen harici oynatıcılar (yol asla mesajdan alınmaz)
 SUPPORTED_PLAYERS = ("mpv", "vlc")
@@ -560,6 +564,125 @@ def download_subtitle(url: str, referer: str, user_agent: str) -> str:
     return str(path)
 
 
+MAX_START_SECONDS = 48 * 3600
+
+
+def parse_start_position(raw) -> int:
+    """Başlangıç konumunu (saniye) doğrular; geçersiz ya da aralık dışıysa 0 (baştan başla)."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0
+    return int(raw) if 0 < raw <= MAX_START_SECONDS else 0
+
+
+def user_config_sets_ipc_server() -> bool:
+    """Kullanıcı mpv.conf'ta kendi input-ipc-server'ını tanımladıysa onu ezmeyiz (betikleri ona bağlı olabilir)."""
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    mpv_home = Path(os.environ.get("MPV_HOME") or config_home / "mpv")
+    try:
+        text = (mpv_home / "mpv.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"^\s*(?:--)?input-ipc-server\s*=", text, re.MULTILINE))
+
+
+def mpv_ipc_socket() -> str:
+    """
+    "Sıraya ekle" için mpv'nin kontrol soketinin yolu. Sokete bağlanabilen herkes mpv'ye komut çalıştırtabilir;
+    bu yüzden yalnızca bu kullanıcının girebildiği (0700) kendi klasörümüzde durur. Güvenli bir yer yoksa "".
+    """
+    if user_config_sets_ipc_server():
+        return ""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime):
+        folder = Path(runtime) / "stream-to-mpv"
+    elif sys.platform == "darwin":
+        folder = Path.home() / "Library/Application Support/StreamToMpv/run"
+    else:
+        folder = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "stream-to-mpv/run"
+    path = str(folder / "mpv.sock")
+    if len(os.fsencode(path)) > 100:  # Unix soket yolu sınırı (macOS: 104 bayt)
+        return ""
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = os.lstat(folder)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return ""
+        if info.st_mode & 0o077:
+            os.chmod(folder, 0o700)
+    except OSError:
+        return ""
+    return path
+
+
+def mpv_ipc_request(*commands) -> list[dict] | None:
+    """Açık mpv penceresine komutları gönderir ve yanıtlarını döndürür. Pencere yoksa / yanıt vermiyorsa None."""
+    path = mpv_ipc_socket()
+    if not path or not os.path.exists(path):
+        return None
+    replies = []
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(1.5)
+            conn.connect(path)
+            with conn.makefile("rb") as reader:
+                for request_id, command in enumerate(commands, start=1):
+                    line = json.dumps({"command": command, "request_id": request_id}) + "\n"
+                    conn.sendall(line.encode("utf-8"))
+                    while True:  # araya giren olay (event) satırlarını atla
+                        raw = reader.readline()
+                        if not raw:
+                            return None
+                        reply = json.loads(raw)
+                        if reply.get("request_id") == request_id and "error" in reply:
+                            replies.append(reply)
+                            break
+    except (OSError, ValueError):
+        return None
+    return replies
+
+
+def enqueue_in_mpv(
+    url: str,
+    referer: str,
+    user_agent: str,
+    via_ytdl_hook: bool = False,
+    preferred_resolution: str = "best",
+    title: str = "",
+    force_hls: bool = False,
+    subtitles: list[str] | None = None,
+) -> bool:
+    """
+    Videoyu eklentinin açtığı mpv penceresinin sırasına ekler. O pencerenin komut satırı seçenekleri (Referer,
+    altyazı, başlangıç konumu...) sıradaki her videoya da uygulanacağından hepsi bu video için yeniden belirlenir.
+    """
+    options = {
+        "referrer": "" if via_ytdl_hook else referer,
+        "http-header-fields-clr": "",
+        "sub-files-clr": "",
+        "demuxer-lavf-format": "hls" if force_hls and not via_ytdl_hook else "",
+        "force-media-title": title,
+        "start": "none",
+        "vid": "no" if preferred_resolution == "audio" else "auto",
+    }
+    if via_ytdl_hook:
+        options["ytdl-format"] = build_ytdl_format_selector(preferred_resolution)
+    else:
+        origin_val = origin_from_referer(referer)
+        if origin_val:
+            options["http-header-fields-append"] = f"Origin: {origin_val}"
+        if user_agent:
+            options["user-agent"] = user_agent
+        # Liste seçenekleri ":" ile bölündüğü için URL yalnızca -append ile verilebilir; o da tek altyazı alır
+        if subtitles:
+            options["sub-files-append"] = subtitles[0]
+
+    replies = mpv_ipc_request(
+        {"name": "loadfile", "url": url, "flags": "append-play", "options": options},
+        ["show-text", f"Added to queue: {title}" if title else "Added to queue", 3000],
+    )
+    return bool(replies) and replies[0].get("error") == "success"
+
+
 def launch_mpv(
     url: str,
     referer: str,
@@ -569,6 +692,7 @@ def launch_mpv(
     title: str = "",
     force_hls: bool = False,
     subtitles: list[str] | None = None,
+    start_position: int = 0,
 ) -> tuple[bool, dict]:
     """
     mpv oynatıcısını subprocess.Popen ile ayrı oturumda (start_new_session=True) ve
@@ -598,6 +722,13 @@ def launch_mpv(
 
     if title:
         cmd.append(f"--force-media-title={title}")
+
+    if start_position:
+        cmd.append(f"--start={start_position}")
+
+    ipc_socket = mpv_ipc_socket()
+    if ipc_socket:
+        cmd.append(f"--input-ipc-server={ipc_socket}")
 
     if force_hls and not via_ytdl_hook:
         # FFmpeg 7.1+ uzantısı .m3u8 olmayan ve MIME türü application/octet-stream olan playlist'leri HLS olarak
@@ -638,6 +769,7 @@ def launch_vlc(
     audio_url: str = "",
     title: str = "",
     subtitles: list[str] | None = None,
+    start_position: int = 0,
 ) -> tuple[bool, dict]:
     """
     VLC oynatıcısını Referer / User-Agent başlıklarıyla güvenli biçimde başlatır.
@@ -674,6 +806,8 @@ def launch_vlc(
     # VLC 3 genel --http-user-agent bayrağını yok sayıp "VLC/3.x" gönderir; giriş seçeneği (:opt) olarak verilmeli
     if user_agent:
         cmd.append(f":http-user-agent={user_agent}")
+    if start_position:
+        cmd.append(f":start-time={start_position}")
     return spawn_detached(cmd, "vlc")
 
 
@@ -690,6 +824,8 @@ def handle_message(msg: dict) -> dict:
             "mpv_available": bool(find_player_binary("mpv")),
             "players": {name: bool(find_player_binary(name)) for name in SUPPORTED_PLAYERS},
             "ytdlp_available": bool(find_binary("yt-dlp")),
+            "features": list(HOST_FEATURES),
+            "queue_active": mpv_ipc_request(["get_property", "pid"]) is not None,
         }
 
     if action != "open":
@@ -752,6 +888,7 @@ def handle_message(msg: dict) -> dict:
     if kind not in ("stream", "page"):
         kind = "page" if (use_ytdlp and not looks_like_direct_stream(target_url)) else "stream"
     subtitles = parse_subtitles(msg.get("subtitles")) if kind == "stream" else []
+    start_position = parse_start_position(msg.get("start_position"))
 
     if player == "vlc":
         audio_url = ""
@@ -778,9 +915,11 @@ def handle_message(msg: dict) -> dict:
             audio_url=audio_url,
             title=title,
             subtitles=subtitles,
+            start_position=start_position,
         )
         if ok_launch:
             result["resolved_via"] = resolved_via
+            result["start_position"] = start_position
         return result
 
     # mpv: sayfa URL'lerinde mpv'nin yerleşik ytdl_hook'u (yt-dlp) ses+video birleştirmesini kendisi yapar.
@@ -794,6 +933,26 @@ def handle_message(msg: dict) -> dict:
             }
         resolved_via = "mpv-ytdl"
 
+    # Sıraya ekle: açık pencere yoksa (kapanmış olabilir) video normal şekilde yeni pencerede açılır
+    if msg.get("enqueue") is True and enqueue_in_mpv(
+        target_url,
+        referer,
+        user_agent,
+        via_ytdl_hook=(resolved_via == "mpv-ytdl"),
+        preferred_resolution=preferred_res,
+        title=title,
+        force_hls=force_hls and kind == "stream",
+        subtitles=subtitles,
+    ):
+        return {
+            "ok": True,
+            "status": "mpv_queued",
+            "message": "Added to the mpv queue",
+            "player": "mpv",
+            "queued": True,
+            "resolved_via": resolved_via,
+        }
+
     ok_launch, result = launch_mpv(
         target_url,
         referer,
@@ -803,9 +962,11 @@ def handle_message(msg: dict) -> dict:
         title=title,
         force_hls=force_hls and kind == "stream",
         subtitles=subtitles,
+        start_position=start_position,
     )
     if ok_launch:
         result["resolved_via"] = resolved_via
+        result["start_position"] = start_position
     return result
 
 

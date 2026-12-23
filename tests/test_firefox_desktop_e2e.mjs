@@ -96,7 +96,7 @@ fs.writeFileSync(
 
 const envPath = [binDir, `${home}/.local/bin`, "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/Applications/mpv.app/Contents/MacOS", "/usr/bin", "/bin"].join(":");
 const ff = spawn(firefoxBin, ["--headless", "--no-remote", "--profile", profile, `--remote-debugging-port=${bidiPort}`, "about:blank"], {
-  env: { ...process.env, HOME: home, PATH: envPath, MOZ_HEADLESS: "1" },
+  env: { ...process.env, HOME: home, PATH: envPath, MOZ_HEADLESS: "1", XDG_RUNTIME_DIR: runLog },
   stdio: "ignore"
 });
 
@@ -143,7 +143,7 @@ async function clickAndPick(label) {
   await waitFor(() => evaluate(`!!document.querySelector('[data-mpv-control-host]')?.shadowRoot?.querySelector('.mpv-trigger')`), 15000, "mpv button");
   await evaluate(`document.querySelector('[data-mpv-control-host]').shadowRoot.querySelector('.mpv-trigger').click()`);
   const items = await waitFor(
-    () => evaluate(`(() => { const m = document.querySelector('[data-mpv-control-host]').shadowRoot.querySelector('.mpv-menu.open'); return m ? JSON.stringify([...m.querySelectorAll('.mpv-item')].map(e => e.textContent.trim())) : null; })()`),
+    () => evaluate(`(() => { const m = document.querySelector('[data-mpv-control-host]').shadowRoot.querySelector('.mpv-menu.open:not([aria-busy])'); return m ? JSON.stringify([...m.querySelectorAll('.mpv-item')].map(e => e.textContent.trim())) : null; })()`),
     20000,
     "menu"
   );

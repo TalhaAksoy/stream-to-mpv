@@ -148,8 +148,10 @@ async function getSettings() {
   }
 }
 
-chrome.storage.onChanged?.addListener((_changes, areaName) => {
-  if (areaName === "local") settingsCache = null;
+chrome.storage.onChanged?.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  settingsCache = null;
+  if (changes?.player) setupContextMenus();
 });
 
 /**
@@ -478,6 +480,28 @@ function getPageIdentity(rawUrl) {
 }
 
 /**
+ * Sayfada bildirim gösterilemeyen açma hatalarını (otomatik açma, sağ tık menüsü) rozetle bildirir; nedeni
+ * araç çubuğu simgesine basılınca popup'ta yazar.
+ */
+async function reportOpenError(tabId, message) {
+  if (typeof tabId !== "number" || tabId < 0) return;
+  await withSessionLock(async () => {
+    const key = `tab_${tabId}`;
+    const stored = await chrome.storage.session.get(key);
+    const tabState = stored[key];
+    if (!tabState) return;
+    tabState.lastOpenError = { message, at: Date.now() };
+    await chrome.storage.session.set({ [key]: tabState });
+  });
+  try {
+    await chrome.action.setBadgeText({ tabId, text: "ERR" });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#c0392b" });
+  } catch {
+    // Sekme kapanmış olabilir
+  }
+}
+
+/**
  * Otomatik oynatma etkinse kısa bir toplama aralığı (collection window) bekler,
  * böylece ilk görülen chunklist yerine master playlist'in yakalanmasına fırsat tanır
  * ve aynı oturum için yalnızca bir kez mpv başlatır.
@@ -515,22 +539,7 @@ async function scheduleAutoOpenIfEnabled(tabId) {
     if (streamToOpen) {
       const result = await openStreamInMpv(streamToOpen, { isAutoOpen: true });
       if (!result.ok) {
-        // Otomatik açma başarısız olursa sekme durumuna hata bilgisini kaydet ve rozet ile uyar
-        await withSessionLock(async () => {
-          const key = `tab_${tabId}`;
-          const stored = await chrome.storage.session.get(key);
-          const tabState = stored[key];
-          if (tabState) {
-            tabState.lastAutoOpenError = result.errorMessage || "Auto-open failed";
-            await chrome.storage.session.set({ [key]: tabState });
-          }
-        });
-        try {
-          await chrome.action.setBadgeText({ tabId, text: "ERR" });
-          await chrome.action.setBadgeBackgroundColor({ tabId, color: "#c0392b" });
-        } catch {
-          // Sekme kapanmış olabilir
-        }
+        await reportOpenError(tabId, result.errorMessage || "Auto-open failed");
       }
     }
   }, AUTO_OPEN_COLLECT_MS);
@@ -1242,6 +1251,11 @@ async function openStreamInMpv(streamRecord, options = {}) {
     // Oynatıcının yüklediği harici altyazılar (ilk eleman tercih edilen dil); host mpv/VLC'ye ekler
     subtitles: isPageFallback ? [] : subtitles.map((s) => ({ url: s.url, lang: s.lang || "" }))
   };
+  // Eski host sürümleri bu alanları yok sayar: video baştan ve yeni pencerede açılır
+  if (Number.isFinite(options.startPosition) && options.startPosition > 0) {
+    payload.start_position = Math.floor(options.startPosition);
+  }
+  if (options.enqueue && player === "mpv") payload.enqueue = true;
 
   if (!(await hasNativeMessagingPermission())) {
     return { ...NATIVE_PERMISSION_ERROR, mightBeExpired };
@@ -1286,6 +1300,8 @@ async function openStreamInMpv(streamRecord, options = {}) {
       message: response.message || "mpv launch requested",
       pid: response.pid || null,
       resolvedVia: response.resolved_via || "direct",
+      queued: Boolean(response.queued),
+      startPosition: response.start_position || 0,
       mightBeExpired
     };
   } catch (err) {
@@ -1727,6 +1743,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
           const preferredResolution = message.preferredResolution || "best";
           const returnIntentOnly = Boolean(message.clientHandlesAndroidIntent);
+          const startPosition = Number(message.startPosition) || 0;
+          const enqueue = Boolean(message.enqueue);
 
           if (!matched.stream) {
             const isAndroid = await isAndroidPlatform();
@@ -1763,7 +1781,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   streamType: "page_fallback",
                   priority: STREAM_PRIORITY.OTHER_VIDEO
                 },
-                { useYtdlpFallback: true, preferredResolution, returnIntentOnly }
+                { useYtdlpFallback: true, preferredResolution, returnIntentOnly, startPosition, enqueue }
               );
               sendResponse(res);
               return;
@@ -1790,7 +1808,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             referer: matched.stream.referer || message.pageUrl || sender.tab?.url || ""
           };
 
-          const res = await openStreamInMpv(streamToOpen, { preferredResolution, returnIntentOnly });
+          const res = await openStreamInMpv(streamToOpen, {
+            preferredResolution,
+            returnIntentOnly,
+            startPosition,
+            enqueue
+          });
           sendResponse(res);
           break;
         }
@@ -1886,6 +1909,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        case "GET_QUEUE_STATUS": {
+          // Eklentinin açtığı bir mpv penceresi şu an açık mı? (menüde "Add to queue" yalnızca o zaman görünür)
+          let active = false;
+          try {
+            if ((await getSettings()).player === "mpv" && !(await isAndroidPlatform())) {
+              active = Boolean((await getNativeHostInfo({ force: true }))?.queue_active);
+            }
+          } catch {
+            active = false; // host kurulu değil / izin yok
+          }
+          sendResponse({ ok: true, active });
+          break;
+        }
+
         case "CHECK_HOST_STATUS": {
           const isAndroid = await isAndroidPlatform();
           if (isAndroid) {
@@ -1913,6 +1950,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               hostInstalled: Boolean(resp?.ok),
               hostVersion: resp?.host_version || null,
               hostOutdated: Boolean(resp?.ok) && !resp?.host_version,
+              // Çalışıyor ama yeni özellikleri (kaldığı yerden devam, sıraya ekleme) bilmiyor
+              hostUpdateAvailable: isHostUpdateAvailable(resp),
               mpvAvailable: Boolean(resp?.mpv_available),
               players,
               selectedPlayerAvailable: Boolean(players[selected]),
@@ -1969,4 +2008,85 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   })();
 
   return true;
+});
+
+// ---------------------------------------------------------------------------
+// Sağ tık menüsü (yalnızca masaüstü; Firefox for Android'de contextMenus API'si yoktur)
+// ---------------------------------------------------------------------------
+const MENU_OPEN_LINK = "stm-open-link";
+const MENU_OPEN_VIDEO = "stm-open-video";
+const WEB_URL_PATTERNS = ["http://*/*", "https://*/*"];
+
+async function setupContextMenus() {
+  if (!chrome.contextMenus?.create || (await isAndroidPlatform())) return;
+  const label = (await getSettings()).player === "vlc" ? "VLC" : "mpv";
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({
+    id: MENU_OPEN_LINK,
+    title: `Open link in ${label}`,
+    contexts: ["link"],
+    targetUrlPatterns: WEB_URL_PATTERNS
+  });
+  chrome.contextMenus.create({
+    id: MENU_OPEN_VIDEO,
+    title: `Open video in ${label}…`,
+    contexts: ["video"],
+    documentUrlPatterns: WEB_URL_PATTERNS
+  });
+}
+
+/** Sağ tıklanan bağlantı: doğrudan medya adresiyse akış olarak, değilse yt-dlp'nin çözeceği sayfa olarak açılır. */
+async function openLinkFromContextMenu(info, tab) {
+  const url = info.linkUrl || "";
+  const classified = classifyCandidate(url, "");
+  // tabId bilerek verilmez: bağlantı, bulunduğu sayfanın akışları ve altyazılarıyla eşleştirilmemeli
+  const record =
+    classified && classified.streamType !== "unsupported"
+      ? { url, referer: info.frameUrl || info.pageUrl || "", ...classified }
+      : { url, referer: "", streamType: "page_fallback", priority: STREAM_PRIORITY.OTHER_VIDEO };
+  const result = await openStreamInMpv(record, { useYtdlpFallback: true });
+  if (!result.ok) await reportOpenError(tab?.id, result.errorMessage || "The link could not be opened.");
+}
+
+async function openVideoFromContextMenu(info, tab) {
+  try {
+    const res = await chrome.tabs.sendMessage(
+      tab.id,
+      { type: "OPEN_PLAYER_MENU", srcUrl: info.srcUrl || "" },
+      { frameId: info.frameId ?? 0 }
+    );
+    if (res?.ok) return;
+  } catch {
+    // İçerik betiği bu frame'de yok (ör. eklenti yeni kuruldu, sayfa yenilenmedi)
+  }
+  await reportOpenError(tab?.id, "No player button found for this video. Reload the page and try again.");
+}
+
+/** Kurulu native host çalışıyor ama bu sürümün özelliklerini bilmiyor mu? ('make' yeniden çalıştırılmalı) */
+function isHostUpdateAvailable(hostInfo) {
+  return Boolean(hostInfo?.ok) && !hostInfo.features?.includes?.("queue");
+}
+
+/**
+ * Mağaza yalnızca eklentiyi günceller; native host 'make' ile güncellenir. Eklenti güncellendiğinde host eskide
+ * kaldıysa adımları anlatan sayfa açılır. Android'de, host'u hiç kurmamış veya zaten güncel olanlarda açılmaz.
+ */
+async function openUpdateGuideIfNeeded(details) {
+  if (details?.reason !== "update" || details.previousVersion === chrome.runtime.getManifest().version) return;
+  try {
+    if (await isAndroidPlatform()) return;
+    if (!isHostUpdateAvailable(await getNativeHostInfo({ force: true }))) return;
+    await chrome.tabs.create({ url: chrome.runtime.getURL("update.html") });
+  } catch {
+    // Host kurulu değil veya izin verilmemiş: güncellenecek bir şey yok
+  }
+}
+
+chrome.runtime.onInstalled?.addListener((details) => {
+  setupContextMenus();
+  openUpdateGuideIfNeeded(details);
+});
+chrome.contextMenus?.onClicked?.addListener((info, tab) => {
+  if (info.menuItemId === MENU_OPEN_LINK) openLinkFromContextMenu(info, tab);
+  else if (info.menuItemId === MENU_OPEN_VIDEO) openVideoFromContextMenu(info, tab);
 });

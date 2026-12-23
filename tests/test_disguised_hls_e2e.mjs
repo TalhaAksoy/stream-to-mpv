@@ -118,7 +118,7 @@ const chrome = spawn(
     `--load-extension=${path.join(ROOT, "extension")}`,
     "about:blank"
   ],
-  { env: { ...process.env, PATH: envPath, MPV_HOST_MANIFEST_PATH: hostManifest }, stdio: "ignore" }
+  { env: { ...process.env, PATH: envPath, MPV_HOST_MANIFEST_PATH: hostManifest, XDG_RUNTIME_DIR: runLog }, stdio: "ignore" }
 );
 
 let ws;
@@ -168,7 +168,7 @@ async function clickMpvAndPick(sessionId, label) {
   );
   await evalIn(sessionId, `document.querySelector('[data-mpv-control-host]').shadowRoot.querySelector('.mpv-trigger').click()`);
   const items = await waitFor(
-    () => evalIn(sessionId, `(() => { const r = document.querySelector('[data-mpv-control-host]').shadowRoot; const m = r.querySelector('.mpv-menu.open'); return m ? [...m.querySelectorAll('.mpv-item')].map(e => e.textContent.trim()) : null; })()`),
+    () => evalIn(sessionId, `(() => { const r = document.querySelector('[data-mpv-control-host]').shadowRoot; const m = r.querySelector('.mpv-menu.open:not([aria-busy])'); return m ? [...m.querySelectorAll('.mpv-item')].map(e => e.textContent.trim()) : null; })()`),
     15000,
     "resolution menu"
   );

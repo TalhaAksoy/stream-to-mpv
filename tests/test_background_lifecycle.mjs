@@ -16,6 +16,8 @@ let simulateNativeHostMissing = false;
 let simulatePlatformOs = "mac";
 let lastNativePayload = null;
 let simulateOldHost = false;
+let simulateQueueActive = false;
+const menuItems = [];
 
 function setupChromeMock() {
   listeners = {
@@ -25,12 +27,16 @@ function setupChromeMock() {
     onErrorOccurred: [],
     onTabRemoved: [],
     onTabUpdated: [],
-    onMessage: []
+    onMessage: [],
+    onInstalled: [],
+    onMenuClicked: []
   };
 
   globalThis.chrome = {
     runtime: {
       id: "abcdefghijklmnopabcdefghijklmnop",
+      getManifest: () => ({ version: "1.3.0" }),
+      getURL: (file) => `chrome-extension://abcdefghijklmnopabcdefghijklmnop/${file}`,
       getPlatformInfo: async () => ({ os: simulatePlatformOs }),
       sendNativeMessage: async (hostName, payload) => {
         if (simulateNativeHostMissing) {
@@ -39,18 +45,31 @@ function setupChromeMock() {
         if (payload?.action === "ping") {
           return simulateOldHost
             ? { ok: true, status: "pong", mpv_available: true }
-            : { ok: true, status: "pong", host_version: "1.2.0", mpv_available: true, players: { mpv: true, vlc: true } };
+            : { ok: true, status: "pong", host_version: "1.2.0", mpv_available: true, players: { mpv: true, vlc: true }, features: ["start_position", "queue"], queue_active: simulateQueueActive };
         }
         lastNativePayload = { hostName, payload };
         return {
           ok: true,
           message: "mpv launch requested",
           pid: 42424,
-          resolved_via: "direct"
+          resolved_via: "direct",
+          ...(payload.enqueue ? { queued: true } : { start_position: payload.start_position || 0 })
         };
       },
       onMessage: {
         addListener: (fn) => listeners.onMessage.push(fn)
+      },
+      onInstalled: {
+        addListener: (fn) => listeners.onInstalled.push(fn)
+      }
+    },
+    contextMenus: {
+      create: (item) => menuItems.push(item),
+      removeAll: async () => {
+        menuItems.length = 0;
+      },
+      onClicked: {
+        addListener: (fn) => listeners.onMenuClicked.push(fn)
       }
     },
     storage: {
@@ -670,5 +689,93 @@ await listeners.onSendHeaders[0]({ requestId: "b1", tabId: 910, frameId: 0, type
 assert.equal((sessionStore.tab_910?.streams || []).length, 0, "streams from a user-blocked domain must not be captured");
 await sendMessageToBg({ type: "SET_SETTINGS", extraBlockedDomains: [] });
 console.log("  [PASS] User blocklist is sanitized, merged with the default ad list and applied to capture");
+
+// Kaldığı yerden devam + sıraya ekleme
+simulatePlatformOs = "linux";
+await sendMessageToBg({ type: "SET_SETTINGS", player: "mpv" });
+mockTabs.set(920, { id: 920, url: "https://site.example/ep-2", title: "Ep 2" });
+await listeners.onSendHeaders[0]({ requestId: "q1", tabId: 920, frameId: 0, type: "xmlhttprequest", url: "https://cdn.example/v/ep2/master.m3u8", requestHeaders: [{ name: "Referer", value: "https://site.example/" }] });
+const overlaySender = { tab: { id: 920, url: "https://site.example/ep-2", title: "Ep 2" }, frameId: 0 };
+const overlayMsg = { type: "OPEN_FROM_VIDEO_OVERLAY", currentSrc: "blob:x", videoCountInFrame: 1, pageUrl: "https://site.example/ep-2" };
+let opened = await sendMessageToBg({ ...overlayMsg, startPosition: 754 }, undefined, overlaySender);
+assert.equal(lastNativePayload.payload.start_position, 754);
+assert.equal(opened.startPosition, 754);
+assert.ok(!("enqueue" in lastNativePayload.payload));
+opened = await sendMessageToBg({ ...overlayMsg, enqueue: true }, undefined, overlaySender);
+assert.equal(lastNativePayload.payload.enqueue, true);
+assert.ok(!("start_position" in lastNativePayload.payload), "no position means no field (older hosts)");
+assert.equal(opened.queued, true);
+assert.equal((await sendMessageToBg({ type: "GET_QUEUE_STATUS" })).active, false);
+simulateQueueActive = true;
+assert.equal((await sendMessageToBg({ type: "GET_QUEUE_STATUS" })).active, true, "queue status must not come from the ping cache");
+await sendMessageToBg({ type: "SET_SETTINGS", player: "vlc" });
+assert.equal((await sendMessageToBg({ type: "GET_QUEUE_STATUS" })).active, false, "queue is mpv only");
+await sendMessageToBg({ type: "SET_SETTINGS", player: "mpv" });
+simulateOldHost = true;
+assert.equal((await sendMessageToBg({ type: "GET_QUEUE_STATUS" })).active, false, "older hosts have no queue");
+assert.equal((await sendMessageToBg({ type: "CHECK_HOST_STATUS" })).hostUpdateAvailable, true);
+simulateOldHost = false;
+assert.equal((await sendMessageToBg({ type: "CHECK_HOST_STATUS" })).hostUpdateAvailable, false);
+console.log("  [PASS] Resume position and queue requests reach the host; queue offered only for an open mpv window on a capable host");
+
+// Sağ tık menüsü
+const settle = () => new Promise((r) => setTimeout(r, 20));
+simulatePlatformOs = "android";
+listeners.onInstalled[0]();
+await settle();
+assert.equal(menuItems.length, 0, "no context menu on Android");
+simulatePlatformOs = "linux";
+listeners.onInstalled[0]();
+await settle();
+assert.deepEqual(menuItems.map((m) => m.title), ["Open link in mpv", "Open video in mpv…"]);
+const menuTab = { id: 920 };
+listeners.onMenuClicked[0]({ menuItemId: "stm-open-link", linkUrl: "https://www.youtube.com/watch?v=abcdefghijk", pageUrl: "https://site.example/ep-2" }, menuTab);
+await settle();
+assert.equal(lastNativePayload.payload.kind, "page");
+assert.equal(lastNativePayload.payload.use_ytdlp_fallback, true);
+listeners.onMenuClicked[0]({ menuItemId: "stm-open-link", linkUrl: "https://files.example/movie.mp4", pageUrl: "https://site.example/ep-2" }, menuTab);
+await settle();
+assert.equal(lastNativePayload.payload.kind, "stream");
+assert.equal(lastNativePayload.payload.url, "https://files.example/movie.mp4");
+assert.equal(lastNativePayload.payload.referer, "https://site.example/ep-2");
+let menuMessage = null;
+globalThis.chrome.tabs.sendMessage = async (tabId, message, opts) => {
+  menuMessage = { tabId, message, opts };
+  return { ok: true };
+};
+listeners.onMenuClicked[0]({ menuItemId: "stm-open-video", srcUrl: "blob:abc", frameId: 7 }, menuTab);
+await settle();
+assert.deepEqual(menuMessage, { tabId: 920, message: { type: "OPEN_PLAYER_MENU", srcUrl: "blob:abc" }, opts: { frameId: 7 } });
+simulateNativeHostMissing = true;
+listeners.onMenuClicked[0]({ menuItemId: "stm-open-link", linkUrl: "https://files.example/movie.mp4", pageUrl: "https://site.example/ep-2" }, menuTab);
+await settle();
+simulateNativeHostMissing = false;
+assert.equal(tabBadges[920], "ERR");
+assert.match(sessionStore.tab_920.lastOpenError.message, /Native host not installed/);
+console.log("  [PASS] Right-click menu opens links (page or direct file) and videos on desktop only; failures show on the badge");
+
+// Güncelleme sayfası: yalnızca masaüstünde, gerçek bir güncellemede ve kurulu host eskiyse açılır
+const createdTabs = [];
+globalThis.chrome.tabs.create = async ({ url }) => createdTabs.push(url);
+const fireInstalled = async (details, { os = "linux", oldHost = true, missing = false } = {}) => {
+  createdTabs.length = 0;
+  simulatePlatformOs = os;
+  simulateOldHost = oldHost;
+  simulateNativeHostMissing = missing;
+  listeners.onInstalled[0](details);
+  await settle();
+  simulateOldHost = false;
+  simulateNativeHostMissing = false;
+  return [...createdTabs];
+};
+const update = { reason: "update", previousVersion: "1.2.2" };
+assert.deepEqual(await fireInstalled(update), ["chrome-extension://abcdefghijklmnopabcdefghijklmnop/update.html"]);
+assert.deepEqual(await fireInstalled(update, { oldHost: false }), [], "host already up to date");
+assert.deepEqual(await fireInstalled(update, { missing: true }), [], "desktop host never installed");
+assert.deepEqual(await fireInstalled(update, { os: "android" }), [], "Android has no host");
+assert.deepEqual(await fireInstalled({ reason: "install" }), [], "fresh install");
+assert.deepEqual(await fireInstalled({ reason: "update", previousVersion: "1.3.0" }), [], "reload of the same version");
+assert.deepEqual(await fireInstalled({ reason: "chrome_update" }), [], "browser update");
+console.log("  [PASS] Update guide opens only after a real update on desktop with an outdated native host");
 
 console.log("All background lifecycle & concurrency tests passed!");

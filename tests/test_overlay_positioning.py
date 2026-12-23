@@ -53,12 +53,30 @@ def pick_free_port() -> int:
 def build_test_html(content_js_code: str) -> str:
     # Chrome uzantı API'sini Android mobil senaryosuyla taklit et (4 öğe + VLC, Open with ve Share üretir)
     mock_chrome = """
+    window.localData = {};
     window.chrome = {
+      storage: {
+        local: {
+          get: async () => ({ ...window.localData }),
+          set: async (obj) => { Object.assign(window.localData, obj); }
+        }
+      },
       runtime: {
         onMessage: { addListener: () => {} },
         sendMessage: async (msg) => {
+          if (msg && msg.type === "GET_VIDEO_RESOLUTIONS" && window.mockDelayMs) {
+            await new Promise((r) => setTimeout(r, window.mockDelayMs));
+          }
+          if (msg && msg.type === "GET_QUEUE_STATUS") return { ok: true, active: Boolean(window.mockQueue) };
+          if (msg && msg.type === "OPEN_FROM_VIDEO_OVERLAY") {
+            window.lastOpen = msg;
+            return { ok: true, queued: msg.enqueue, startPosition: msg.startPosition };
+          }
           if (msg && msg.type === "GET_VIDEO_RESOLUTIONS" && window.mockDesktop) {
-            return { ok: true, isAndroid: false, mode: "direct", heights: [2160, 1440, 1080, 720, 480, 360] };
+            return {
+              ok: true, isAndroid: false, mode: "direct", heights: [2160, 1440, 1080, 720, 480, 360],
+              streamUrls: { best: "https://cdn.example.com/v.mp4" }
+            };
           }
           if (msg && msg.type === "GET_VIDEO_RESOLUTIONS") {
             return {
@@ -279,7 +297,7 @@ def build_test_html(content_js_code: str) -> str:
     window.openSheet = async function() {{
       const {{ shadow, menu, scrim }} = window.sheetParts();
       shadow.querySelector(".mpv-trigger").click();
-      for (let i = 0; i < 100 && !menu.classList.contains("open"); i++) {{
+      for (let i = 0; i < 100 && !(menu.classList.contains("open") && !menu.hasAttribute("aria-busy")); i++) {{
         await new Promise((r) => setTimeout(r, 20));
       }}
       await Promise.all([scrim, menu].flatMap((el) => el.getAnimations()).map((a) => a.finished));
@@ -287,6 +305,22 @@ def build_test_html(content_js_code: str) -> str:
       const r = menu.getBoundingClientRect();
       const c = shadow.querySelector(".mpv-sheet-close").getBoundingClientRect();
       return {{ top: r.top, left: r.left, closeX: c.left + c.width / 2, closeY: c.top + c.height / 2 }};
+    }};
+
+    window.sheetItems = () => [...window.sheetParts().shadow.querySelectorAll(".mpv-item")];
+    window.itemTexts = () => window.sheetItems().map((i) => i.textContent.trim());
+    window.toastText = () => window.sheetParts().shadow.querySelector(".mpv-toast").textContent;
+    window.setPlayback = function(currentTime, duration) {{
+      const v = document.querySelector("video");
+      Object.defineProperty(v, "currentTime", {{ configurable: true, get: () => currentTime }});
+      Object.defineProperty(v, "duration", {{ configurable: true, get: () => duration }});
+    }};
+    window.pick = async function(text) {{
+      await window.openSheet();
+      window.lastOpen = null;
+      window.sheetItems().find((i) => i.textContent.includes(text)).click();
+      await new Promise((r) => setTimeout(r, 30));
+      return {{ open: window.lastOpen, toast: window.toastText() }};
     }};
 
     window.sheetState = function() {{
@@ -398,14 +432,14 @@ class MiniCDP:
             pass
 
 
-def assert_sheet_docked(label: str, r: dict) -> None:
+def assert_sheet_docked(label: str, r: dict, item_count: int = 7) -> None:
     assert abs(r["menuBottom"] - r["vh"]) <= 1, f"[{label}] Sheet not docked to the bottom edge: {r}"
     assert r["menuTop"] >= 0, f"[{label}] Sheet clipped on TOP! {r}"
     assert r["menuLeft"] >= 0 and r["menuRight"] <= r["vw"], f"[{label}] Sheet overflows sideways! {r}"
     assert abs((r["menuLeft"] + r["menuRight"]) / 2 - r["vw"] / 2) <= 1, f"[{label}] Sheet not centred: {r}"
     assert abs(r["menuWidth"] - min(r["vw"], 480)) <= 1, f"[{label}] Unexpected sheet width: {r}"
     assert r["minItemHeight"] >= (40 if r["vh"] <= 360 else 48), f"[{label}] Touch targets too small: {r}"
-    assert r["itemCount"] == 7 and r["lastItemReachable"], f"[{label}] Last option cannot be reached: {r}"
+    assert r["itemCount"] == item_count and r["lastItemReachable"], f"[{label}] Last option cannot be reached: {r}"
     assert r["outerHitLeftIsHost"] and r["shadowHitLeftInsideMenu"], (
         f"[{label}] Left side of sheet visually clipped by ancestor overflow! {r}"
     )
@@ -519,10 +553,10 @@ def main() -> None:
             r4 = run_case(390, 780, "top_of_page_youtube")
             assert_sheet_docked("Scenario 4 (Top-of-page mobile video, sheet docked to the screen)", r4)
 
-            evaluate("window.mockDesktop = true")
+            evaluate("window.mockDesktop = true; window.mockQueue = true")
             r5 = run_case(1280, 720, "cramped_16_9_iframe")
-            assert_sheet_docked("Scenario 5 (Wide desktop viewport, all resolutions)", r5)
-            evaluate("window.mockDesktop = false")
+            assert_sheet_docked("Scenario 5 (Wide desktop viewport, all resolutions, queue and copy)", r5, 9)
+            evaluate("window.mockDesktop = false; window.mockQueue = false")
 
             # Kapatma yolları: gerçek fare / klavye olaylarıyla
             closed = {"open": False, "shown": False, "playerClicks": 0}
@@ -563,6 +597,86 @@ def main() -> None:
             state = evaluate("window.sheetState()")
             assert state == closed, f"Dragging the header down must close the sheet: {state}"
             print("  [PASS] Sheet closes via scrim tap, close button, Escape and drag-down; clicks never reach the player")
+
+            # Panel, video aranırken hemen açılır; arama sürerken kapatılırsa geri açılmaz
+            evaluate("window.mockDelayMs = 400")
+            loading = evaluate(
+                """(async () => {
+                  const { shadow, menu } = window.sheetParts();
+                  shadow.querySelector(".mpv-trigger").click();
+                  await waitFrames(2);
+                  const early = { open: menu.classList.contains("open"), busy: menu.hasAttribute("aria-busy"),
+                                  items: window.sheetItems().length, text: menu.textContent.includes("Looking for the video") };
+                  shadow.querySelector(".mpv-sheet-close").click();
+                  await new Promise((r) => setTimeout(r, 700));
+                  return { early, later: menu.classList.contains("open") };
+                })()"""
+            )
+            assert loading == {"early": {"open": True, "busy": True, "items": 0, "text": True}, "later": False}, loading
+            evaluate("window.mockDelayMs = 0")
+            print("  [PASS] Sheet opens instantly with a loading state; closing it during the search keeps it closed")
+
+            # Android: intent'e konum eklenir (int, ms); seçilen kalite sonraki açılışta öne çıkar
+            evaluate("window.localData = {}; window.setPlayback(754.8, 1440)")
+            android = evaluate(
+                """(async () => {
+                  const block = (ev) => ev.preventDefault();
+                  document.addEventListener("click", block, true);
+                  await window.openSheet();
+                  const links = window.sheetItems();
+                  const l720 = links.find((i) => i.textContent.includes("720p"));
+                  const vlc = links.find((i) => i.textContent.includes("VLC"));
+                  l720.click(); vlc.click();
+                  const hrefs = [l720.getAttribute("href"), vlc.getAttribute("href")];
+                  await new Promise((r) => setTimeout(r, 120));
+                  await window.openSheet();
+                  document.removeEventListener("click", block, true);
+                  return { hrefs, items: window.itemTexts(), stored: window.localData.lastResolution };
+                })()"""
+            )
+            assert all(h.endswith(";type=video/*;i.position=754000;end") for h in android["hrefs"]), android
+            assert android["stored"] == "720" and android["items"][:2] == ["Open in mpv · 720pLAST USED", "Open in mpvBEST"], android
+            evaluate("window.sheetParts().shadow.querySelector('.mpv-sheet-close').click()")
+
+            # Masaüstü: konum, son seçim, sıra
+            evaluate("window.mockDesktop = true; window.mockQueue = true; window.localData = { lastResolution: 'best' }")
+            r = evaluate("window.pick('1080p')")
+            assert r["open"]["preferredResolution"] == "1080" and r["open"]["startPosition"] == 754, r
+            assert r["toast"] == "Opening in mpv (1080p) from 12:34", r
+            r = evaluate("window.pick('Add to mpv queue')")
+            assert r["open"]["enqueue"] is True and r["open"]["startPosition"] == 0, r
+            assert r["open"]["preferredResolution"] == "1080" and r["toast"] == "Added to the mpv queue", r
+            assert evaluate("window.itemTexts().slice(0, 2)") == ["1080pLAST USED", "Auto (Best Quality)BEST"]
+            for label, now, length in (("start", 6, 1440), ("end", 1430, 1440), ("live", 900, None)):
+                evaluate(f"window.setPlayback({now}, {length if length else 'Infinity'})")
+                assert evaluate("window.pick('Auto')")["open"]["startPosition"] == 0, label
+            evaluate(
+                """document.querySelector("video").dispatchEvent(new Event("emptied"));
+                for (const d of [1000, 1006, 1012, 1018]) {
+                  window.setPlayback(900, d); document.querySelector("video").dispatchEvent(new Event("durationchange"));
+                }"""
+            )
+            assert evaluate("window.pick('Auto')")["open"]["startPosition"] == 0, "live stream with a growing duration"
+            print("  [PASS] Resume position, last used quality and mpv queue; live streams and the first seconds start normally")
+
+            # Link kopyalama: Clipboard API'si kapalıyken (http sayfa / gömme iframe) yedek yöntem
+            evaluate(
+                """Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+                document.addEventListener("copy", (ev) => {
+                  window.copied = window.sheetParts().shadow.activeElement?.value;
+                });"""
+            )
+            pos = evaluate(
+                """(async () => { await window.openSheet();
+                  const el = window.sheetItems().find((i) => i.textContent.includes("Copy video link"));
+                  el.scrollIntoView(); const r = el.getBoundingClientRect(); return { x: r.left + 40, y: r.top + 20 }; })()"""
+            )
+            mouse("mousePressed", pos["x"], pos["y"])
+            mouse("mouseReleased", pos["x"], pos["y"])
+            time.sleep(0.1)
+            copied = evaluate("({ text: window.copied, toast: window.toastText() })")
+            assert copied == {"text": "https://cdn.example.com/v.mp4", "toast": "Video link copied"}, copied
+            print("  [PASS] Copy video link works where the Clipboard API is unavailable")
 
             print("All bottom sheet layout & dismissal scenarios passed!\n")
         finally:

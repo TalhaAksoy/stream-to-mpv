@@ -13,10 +13,12 @@ Doğrulanan senaryolar:
 import json
 import shutil
 import os
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -68,6 +70,10 @@ def run_tests() -> None:
             encoding="utf-8",
         )
         base_env = {"MPV_HOST_MANIFEST_PATH": str(manifest_file)}
+        # Testler kullanıcının açık mpv penceresinin soketine / mpv.conf'una dokunmasın
+        os.environ["XDG_RUNTIME_DIR"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+        os.environ.pop("MPV_HOME", None)
 
         # 1. Senaryo 13a: Komut satırında geçersiz origin varsa reddetmeli (JSON içinde sahte origin olsa bile!)
         code, resp = call_native_host(
@@ -392,6 +398,84 @@ sys.stdout.write({repr(stdout_text)})
         pong = mpv_host.handle_message({"action": "ping"})
         assert pong["ok"] is True and set(pong["players"]) == {"mpv", "vlc"} and pong["host_version"], pong
         print("  [PASS] Non-allowlisted player rejected; ping reports host_version and per-player availability")
+
+        # 13. Kaldığı yerden devam: konum doğrulanır; mpv --start, VLC :start-time alır
+        open_msg = {
+            "action": "open",
+            "kind": "stream",
+            "url": "https://cdn.example.com/w/abc",
+            "stream_format": "hls",
+            "referer": "https://site.example.com/ep/2",
+            "user_agent": "UA/1",
+            "title": "Ep 2",
+            "subtitles": [{"url": "https://cdn.example.com/en.vtt"}, {"url": "https://cdn.example.com/tr.vtt"}],
+        }
+        try:
+            for player, expected in (("mpv", "--start=754"), ("vlc", ":start-time=754")):
+                for raw, wanted in ((754.9, True), (0, False), (-5, False), ("754", False), (True, False), (1e9, False)):
+                    log = tmp_path / f"start_{player}_{raw}.json"
+                    script = make_mock_binary(f"start_{player}_{raw}", log)
+                    mpv_host.find_binary = lambda name, script=script, player=player: str(script) if name == player else None
+                    res = mpv_host.handle_message({**open_msg, "player": player, "subtitles": [], "start_position": raw})
+                    assert res["ok"] is True and res["start_position"] == (754 if wanted else 0), res
+                    args = wait_for_args(log)
+                    assert (expected in args) is wanted, (player, raw, args)
+                    assert wanted or not any("start" in a for a in args), args
+            print("  [PASS] Resume: valid start_position reaches mpv (--start) and VLC (:start-time); invalid values are ignored")
+
+            # 14. Sıraya ekle: açık mpv'nin soketine loadfile gider; pencere yoksa yeni pencere açılır
+            sock_path = Path(mpv_host.mpv_ipc_socket())
+            assert sock_path.parent.stat().st_mode & 0o077 == 0, "socket folder must be private"
+            received = []
+
+            def fake_mpv(server):
+                while True:
+                    try:
+                        conn, _ = server.accept()
+                    except OSError:
+                        return
+                    with conn, conn.makefile("rb") as reader:
+                        for line in reader:
+                            req = json.loads(line)
+                            received.append(req["command"])
+                            reply = {"error": "success", "request_id": req["request_id"], "data": 1}
+                            conn.sendall(b'{"event":"idle"}\n' + json.dumps(reply).encode() + b"\n")
+
+            assert mpv_host.handle_message({"action": "ping"})["queue_active"] is False
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(str(sock_path))
+            server.listen()
+            threading.Thread(target=fake_mpv, args=(server,), daemon=True).start()
+            log = tmp_path / "queue.json"
+            script = make_mock_binary("queue", log)
+            mpv_host.find_binary = lambda name: str(script) if name == "mpv" else None
+            assert mpv_host.handle_message({"action": "ping"})["queue_active"] is True
+            received.clear()
+            res = mpv_host.handle_message({**open_msg, "enqueue": True})
+            assert res["ok"] is True and res["queued"] is True, res
+            load = received[0]
+            assert load["name"] == "loadfile" and load["flags"] == "append-play" and load["url"] == open_msg["url"], load
+            opts = load["options"]
+            assert opts["referrer"] == open_msg["referer"] and opts["user-agent"] == "UA/1", opts
+            assert opts["http-header-fields-append"] == "Origin: https://site.example.com", opts
+            assert opts["sub-files-append"] == "https://cdn.example.com/en.vtt" and opts["start"] == "none", opts
+            assert opts["demuxer-lavf-format"] == "hls" and opts["force-media-title"] == "Ep 2", opts
+            time.sleep(0.2)
+            assert not log.exists(), "a queued video must not open a second window"
+
+            server.shutdown(socket.SHUT_RDWR)  # accept() bekleyen iş parçacığı da soketi bıraksın
+            server.close()  # pencere kapandı, soket dosyası geride kaldı
+            res = mpv_host.handle_message({**open_msg, "enqueue": True})
+            assert res["ok"] is True and "queued" not in res, res
+            assert f"--input-ipc-server={sock_path}" in wait_for_args(log)
+
+            conf = tmp_path / "config/mpv/mpv.conf"
+            conf.parent.mkdir(parents=True)
+            conf.write_text("input-ipc-server=/tmp/mine\n", encoding="utf-8")
+            assert mpv_host.mpv_ipc_socket() == "", "the user's own input-ipc-server must not be overridden"
+            print("  [PASS] Queue: loadfile append-play with per-video options; falls back to a new window; respects the user's own IPC socket")
+        finally:
+            mpv_host.find_binary = orig_find
 
     print("All Native Messaging Host tests passed successfully!")
 

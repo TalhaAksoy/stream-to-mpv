@@ -13,12 +13,16 @@
 ## Özellikler
 
 - **Oynatıcı Kontrol Çubuğuna Entegre Buton:** YouTube, JWPlayer, Video.js, ArtPlayer, Plyr ve DPlayer gibi oynatıcılarda sağ alttaki ayar/altyazı/tam ekran butonlarının hemen yanına yerleşir. Özel kontrol çubuğu olmayan sitelerde sağ alt köşede şık bir yüzen buton olarak belirir.
-- **Çözünürlük Seçim Menüsü:** Butona tıkladığınızda videonun desteklediği çözünürlükleri (**4K 2160p, 2K 1440p, 1080p, 720p, 480p, 360p, Auto/Best** ve **Audio Only**) listeler; seçtiğiniz kalitede `mpv`'yi başlatır.
+- **Çözünürlük Seçim Paneli:** Butona tıkladığınızda alttan açılan panel videonun desteklediği çözünürlükleri (**4K 2160p, 2K 1440p, 1080p, 720p, 480p, 360p, Auto/Best** ve **Audio Only**) listeler; seçtiğiniz kalitede `mpv`'yi başlatır.
 - **Türkçe Anime & Dizi Siteleri (`iframe` Embed) Desteği:** **OK.ru, VK, Mail.ru, Sibnet, Dailymotion**, Alucard, Tau Video, Vidmoly, Amani vb. `iframe` tabanlı oynatıcılardaki gizlenmiş HLS (`/hls/.../master.txt`), imzalı `.m3u8`, `302` yönlendirmeli CDN linklerini ve çoklu `.mp4` akışlarını hem macOS hem Android için yakalar.
 - **YouTube SABR `403` Koruması Uyumlu (macOS & Android):**
   - **macOS:** `mpv` + `yt-dlp` entegrasyonunda HLS (`m3u8`) öncelikli format seçimiyle YouTube videolarını kapanmadan yüksek kare hızında (60fps) oynatır.
   - **Android:** Mobilde `yt-dlp` gerektirmeden doğrudan tarayıcı içinden YouTube HLS `.m3u8` yayın akışını çıkararak `mpv-android` içinde ses + görüntü olarak açar.
 - **Gizlenmiş / Uzantısız HLS Tespiti:** Uzantısı olmayan ve genel bir MIME türüyle sunulan playlist'leri (örn. `application/octet-stream` olarak gelen `/w/<token>` ve `.jpeg` kılığındaki segmentler) **oynatıcının kendi frame'i içinden** (aynı Referer/origin ile) `#EXTM3U` imzasını doğrulayarak bulur. Ayrıca **JWPlayer** oynatıcı nesnesinden (test edildi) ve en iyi çabayla Video.js, ArtPlayer, DPlayer, Clappr ve Plyr nesnelerinden gerçek kaynağı doğrudan okur; şifreli yapılandırmalı sarmalayıcı gömmeler de çalışır.
+- **Kaldığın Yerden Devam:** Harici oynatıcı, sayfadaki videonun kaldığı saniyeden başlar (canlı yayınlar, reklamlar ve ilk 10 saniye normal başlar).
+- **Kaliteyi Hatırlar:** Son seçtiğiniz kalite bir sonraki videoda büyük buton olur.
+- **mpv Sırası (bilgisayar):** Eklentinin açtığı mpv penceresi açıkken **Add to mpv queue**, sonraki videoyu ikinci bir pencere açmak yerine o pencerenin sırasına ekler.
+- **Sağ Tık Menüsü (bilgisayar):** Bağlantılarda **Open link in mpv**, videolarda **Open video in mpv…**.
 - **Oynatıcı Seçimi:** Bilgisayarda **mpv** veya **VLC**. Android'de **mpv**, **VLC**, **MX Player**, **Just Player** ya da **"Her seferinde sor"** (Android uygulama seçici). Android'deki video menüsü her zaman **Open in VLC** ve **Open with…** alternatiflerini de sunar.
 - **Sıfır Konfigürasyonlu Kurulum:** Eklenti ID'si kopyalama veya JSON dosyası düzenleme gerektirmez (`make` komutu her şeyi otomatik kurar ve doğrular).
 
@@ -81,7 +85,7 @@ make
 2. Host betiğini `~/Library/Application Support/StreamToMpv/mpv_host.py` konumuna kurar (ev klasörünüzün içinde yeni bir klasör açılmaz).
 3. Chrome, Chromium, Brave, Edge, Vivaldi, Arc, Opera ve Firefox içinden kurulu olanlar için Native Messaging izin kayıtlarını (Eklenti ID'si sormadan) otomatik oluşturur ve bağlantıyı test eder. Sonradan yeni bir tarayıcı kurarsanız `make` komutunu yeniden çalıştırın.
 
-> **Güncelleme:** Mağaza güncellemeleri yalnızca eklentiyi günceller. Native host'taki düzeltmeler (ör. VLC + YouTube düzeltmeleri) en son kodu çekip `make` komutunu yeniden çalıştırınca gelir (`make host` yalnızca host'u yeniden kurar). 1.2.1 ve önceki sürümler host'u `~/mpv_host` klasörüne kuruyordu; `make` yeniden çalıştırılınca host taşınır ve bu klasör silinir.
+> **Güncelleme:** Mağaza güncellemeleri yalnızca eklentiyi günceller. Native host yeni sürüm için eskiyse güncellemeden sonra adımları gösteren bir sayfa açılır. Native host'taki değişiklikler (ör. 1.3.0'daki kaldığı yerden devam ve mpv sırası) en son kodu çekip `make` komutunu yeniden çalıştırınca gelir (`make host` yalnızca host'u yeniden kurar). 1.2.1 ve önceki sürümler host'u `~/mpv_host` klasörüne kuruyordu; `make` yeniden çalıştırılınca host taşınır ve bu klasör silinir.
 >
 > **Kaldırma:** `make uninstall`, native host'u ve oluşturduğu tüm tarayıcı kayıtlarını siler. mpv, VLC ve yt-dlp kurulu kalır.
 
@@ -133,6 +137,8 @@ make
 - **Çözünürlük Seçimi:** Oynatıcının sağ altındaki **`▶ mpv`** butonuna tıklayın -> Açılan menüden **`1080p`**, **`720p`**, **`Auto (Best Quality)`** veya **`Audio Only`** seçeneğine tıklayın. Video tarayıcıda otomatik duraklatılır ve `mpv` penceresinde başlar.
 - **Anime / Dizi Sitelerinde Kullanım:** Çoğu Türkçe anime sitesinde video oynatıcısının üzerinde önce sahte bir kapak/reklam katmanı bulunur. Önce videonun ortasındaki Play tuşuna bir kez basıp gerçek videonun yüklenmesini sağlayın, ardından sağ alttaki **`▶ mpv`** butonuna tıklayın.
 - **mpv veya VLC Seçimi:** Eklenti ikonuna tıklayıp **Player** (bilgisayar) veya **Android player** alanından oynatıcıyı seçin. Masaüstü Firefox'ta yerel oynatıcı iznini vermek için bir kez **Allow desktop player** butonuna basın.
+- **Birkaç bölüm izlerken:** İlkini mpv'de açın, sonrakilerde **`▶ mpv`** → **Add to mpv queue** seçin. mpv bu arada kapandıysa video yeni pencerede açılır. Kendi `mpv.conf` dosyanızda `input-ipc-server` varsa sıra seçeneği gösterilmez.
+- **Yanlış video mu açıldı?** Sekmede birden fazla video varsa araç çubuğu popup'ı bunları listeler, doğru olanı seçebilirsiniz (bilgisayar). Paneldeki **Copy video link** akış adresini kopyalar.
 - **Toolbar Popup Menüsü:** Tarayıcının sağ üstündeki eklenti ikonuna tıklayarak bağlantı durumunu (`mpv Ready` / `Android Ready`) görebilir veya isterseniz `Auto-open videos` (otomatik açma, varsayılan kapalıdır) özelliğini açıp kapatabilirsiniz. `Ignored stream domains` bölümüne akışları hiç yakalanmasın istediğiniz alan adlarını yazabilirsiniz (yaygın reklam sunucuları zaten her zaman yok sayılır).
 
 ---

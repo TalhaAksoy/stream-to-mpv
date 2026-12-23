@@ -18,6 +18,9 @@ const playerSelect = document.getElementById("playerSelect");
 const androidPlayerSelect = document.getElementById("androidPlayerSelect");
 const desktopPlayerRow = document.getElementById("desktopPlayerRow");
 const androidPlayerRow = document.getElementById("androidPlayerRow");
+const streamListCard = document.getElementById("streamListCard");
+const streamList = document.getElementById("streamList");
+const updateGuideBtn = document.getElementById("updateGuideBtn");
 const blocklistInput = document.getElementById("blocklistInput");
 const blocklistSaveBtn = document.getElementById("blocklistSaveBtn");
 
@@ -74,6 +77,48 @@ function showStatus(text, level = "info") {
   statusBanner.className = `status-banner visible status-${level}`;
 }
 
+/** Sekmede birden fazla video bulunduysa doğru olanın seçilebilmesi için listeler (yalnızca masaüstü). */
+function renderStreamList(streams) {
+  streamList.replaceChildren();
+  streamListCard.hidden = streams.length < 2;
+  if (streamListCard.hidden) return;
+
+  for (const stream of streams) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "btn stream-row";
+    const name = document.createElement("span");
+    name.textContent = [stream.quality, stream.format].filter(Boolean).join(" · ") || "Video";
+    // İmzalı adresin tamamı yerine yalnızca site ve dosya adı gösterilir
+    const source = document.createElement("small");
+    let fileName = "";
+    try {
+      fileName = new URL(stream.url).pathname.split("/").filter(Boolean).pop() || "";
+    } catch {
+      fileName = "";
+    }
+    source.textContent = [stream.domain, fileName].filter(Boolean).join(" / ");
+    row.append(name, source);
+    row.addEventListener("click", async () => {
+      row.disabled = true;
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: "OPEN_SPECIFIC_STREAM",
+          tabId: activeTab.id,
+          dedupeKey: stream.dedupeKey
+        });
+        if (res?.ok) showStatus(`Opening in ${PLAYER_LABELS[playerSelect.value] || "mpv"}`, "success");
+        else showStatus(res?.errorMessage || "This video could not be opened.", "error");
+      } catch (err) {
+        showStatus(err?.message || "Failed to contact extension.", "error");
+      } finally {
+        row.disabled = false;
+      }
+    });
+    streamList.appendChild(row);
+  }
+}
+
 async function initPopup() {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -84,6 +129,8 @@ async function initPopup() {
       chrome.runtime.sendMessage({ type: "CHECK_HOST_STATUS" })
     ]);
 
+    let playableStreams = [];
+    let lastOpenError = null;
     if (stateRes?.ok) {
       autoOpenToggle.checked = Boolean(stateRes.settings?.autoOpen);
       ytdlpToggle.checked = Boolean(stateRes.settings?.ytdlpFallback);
@@ -93,7 +140,9 @@ async function initPopup() {
       setPlayerNameLabels(playerSelect.value);
 
       const currentTabData = (stateRes.tabsData || []).find((t) => t.tabId === activeTab?.id);
-      const count = currentTabData?.streams?.length || 0;
+      playableStreams = (currentTabData?.streams || []).filter((s) => s.streamType !== "unsupported");
+      lastOpenError = currentTabData?.lastOpenError || null;
+      const count = playableStreams.length;
       if (count > 0) {
         primaryHint.textContent = `${count} stream(s) ready in this tab. Click the mpv button on the player or below.`;
       }
@@ -129,6 +178,18 @@ async function initPopup() {
         hostBadge.textContent = "Setup Required";
         hostBadge.className = "status-pill missing";
         showStatus("Run 'make' in project folder once to enable one-click launch.", "error");
+      }
+
+      if (hostRes.platform !== "android" && hostRes.hostInstalled) {
+        renderStreamList(playableStreams);
+        updateGuideBtn.hidden = !hostRes.hostUpdateAvailable;
+        if (hostRes.hostUpdateAvailable && !statusBanner.classList.contains("visible")) {
+          showStatus("One more step is needed on this computer to get the new features.", "info");
+        }
+      }
+      // Sağ tık menüsünden / otomatik açmada az önce oluşan hata (rozetteki "ERR")
+      if (lastOpenError && Date.now() - lastOpenError.at < 2 * 60 * 1000) {
+        showStatus(lastOpenError.message, "error");
       }
     }
   } catch (err) {
@@ -299,6 +360,11 @@ blocklistSaveBtn?.addEventListener("click", async () => {
   } catch (err) {
     showStatus(err?.message || "Could not save the list.", "error");
   }
+});
+
+updateGuideBtn.addEventListener("click", async () => {
+  await chrome.tabs.create({ url: chrome.runtime.getURL("update.html") });
+  window.close();
 });
 
 ytdlpToggle.addEventListener("change", async () => {

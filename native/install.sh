@@ -147,7 +147,8 @@ if [[ "${MODE}" == "uninstall" ]]; then
     rmdir "${TARGET_DIR}" 2>/dev/null || true
   done
   echo "[2/2] Removing native host script..."
-  rm -f "${HOST_SCRIPT}"
+  rm -f "${HOST_SCRIPT}" "${HOST_DIR}/run/mpv.sock"
+  rmdir "${HOST_DIR}/run" 2>/dev/null || true
   rmdir "${HOST_DIR}" 2>/dev/null && echo "  -> Removed: ${HOST_DIR}" || true
   remove_legacy_host
   echo ""
