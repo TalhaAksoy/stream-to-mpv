@@ -7,7 +7,7 @@
  * - Özel kontrol çubuğu olmayan diğer sitelerde video oynatıcısının sağ alt kontrol hizasında
  *   kompakt bir kontrol butonu olarak konumlanır.
  * - Butona basıldığında mevcut çözünürlükleri (4K / 1440p / 1080p / 720p / 480p / 360p / Audio Only / Best)
- *   içeren şık bir menü açılır; seçilen çözünürlükle doğrudan mpv başlatılır.
+ *   içeren, alttan açılan bir panel (bottom sheet) çıkar; seçilen çözünürlükle doğrudan mpv başlatılır.
  * - Sitenin CSS kurallarından etkilenmemek için Shadow DOM (shared CSSStyleSheet + template cloning) kullanır.
  */
 
@@ -175,88 +175,167 @@
       }
     }
 
-    /* Çözünürlük Seçim Menüsü (Top Layer Popover + 2D ekran sınırı korumalı) */
-    .mpv-menu {
+    /* Alttan açılan seçim paneli (bottom sheet). Karartma katmanı Top Layer popover'dır; panel onun içinde durur */
+    .mpv-scrim {
       pointer-events: auto;
       visibility: visible;
-      opacity: 1;
       box-sizing: border-box;
       position: fixed;
-      inset: auto;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
       margin: 0;
-      top: 8px;
-      left: 8px;
-      width: fit-content;
-      min-width: min(188px, calc(100vw - 16px));
-      max-width: min(268px, calc(100vw - 16px));
-      max-height: min(65vh, 300px);
-      overflow-x: hidden;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      -webkit-overflow-scrolling: touch;
-      background: rgba(20, 22, 29, 0.96);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 12px;
-      padding: 6px;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.6);
-      color: #f0f3f8;
+      padding: 0;
+      border: none;
+      overflow: hidden;
+      background: rgba(0, 0, 0, 0.55);
       display: none;
       flex-direction: column;
-      gap: 2px;
+      align-items: center;
+      justify-content: flex-end;
+      touch-action: none;
+      cursor: default;
       z-index: 2147483647;
+      animation: mpv-scrim-in 0.18s ease-out;
     }
 
-    .mpv-menu:where(:popover-open, .open) {
+    .mpv-scrim:where(:popover-open, .open) {
       display: flex;
+    }
+
+    .mpv-menu {
+      box-sizing: border-box;
+      width: min(100%, 480px);
+      max-height: min(85%, 560px);
+      display: flex;
+      flex-direction: column;
+      background: #171a22;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-bottom: none;
+      border-radius: 18px 18px 0 0;
+      box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.55);
+      color: #f0f3f8;
+      outline: none;
+      animation: mpv-sheet-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    @keyframes mpv-scrim-in {
+      from { opacity: 0; }
+    }
+
+    @keyframes mpv-sheet-in {
+      from { transform: translateY(100%); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .mpv-scrim,
+      .mpv-menu {
+        animation: none;
+      }
     }
 
     .mpv-menu-header {
-      font-size: 11px;
-      font-weight: 700;
-      color: #9ba3b5;
-      padding: 5px 10px 4px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      margin-bottom: 2px;
+      position: relative;
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      padding: 18px 10px 6px 18px;
+      font-size: 16px;
+      font-weight: 700;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Tutamaç: başlık aşağı sürüklenince panel kapanır */
+    .mpv-menu-header::before {
+      content: "";
+      position: absolute;
+      top: 8px;
+      left: 50%;
+      width: 36px;
+      height: 4px;
+      margin-left: -18px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.28);
+    }
+
+    .mpv-sheet-close {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: #9ba3b5;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      border-radius: 50%;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .mpv-sheet-close svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
     }
 
     .mpv-menu-items {
       display: flex;
       flex-direction: column;
-      gap: 2px;
-      min-width: 0;
+      gap: 8px;
+      min-height: 0;
+      overflow-x: hidden;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      touch-action: pan-y;
+      padding: 6px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .mpv-menu-items > * {
+      flex-shrink: 0;
+    }
+
+    .mpv-res-grid {
+      display: grid;
+      /* En çok 3 sütun; az seçenek varsa kutular satırı doldurur */
+      grid-template-columns: repeat(auto-fit, minmax(max(84px, 28%), 1fr));
+      gap: 8px;
     }
 
     .mpv-menu-note {
-      padding: 6px 12px 2px;
-      font-size: 11.5px;
-      line-height: 1.35;
+      font-size: 13px;
+      line-height: 1.4;
       color: #f5b041;
       white-space: normal;
     }
 
     .mpv-menu-divider {
       height: 1px;
-      background: rgba(255, 255, 255, 0.08);
-      margin: 3px 4px;
+      background: rgba(255, 255, 255, 0.1);
+      margin: 2px 0;
     }
 
     .mpv-item {
       appearance: none;
       box-sizing: border-box;
       border: none;
-      background: transparent;
+      background: rgba(255, 255, 255, 0.07);
       color: #f0f3f8;
       font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 500;
+      font-size: 15px;
+      font-weight: 600;
       text-decoration: none;
-      padding: 8px 10px;
-      border-radius: 7px;
+      min-height: 48px;
+      padding: 8px 14px;
+      border-radius: 12px;
       cursor: pointer;
       display: flex;
       align-items: center;
@@ -266,10 +345,39 @@
       width: 100%;
       min-width: 0;
       transition: background 0.12s ease;
+      -webkit-tap-highlight-color: transparent;
     }
 
-    .mpv-item:hover {
-      background: rgba(155, 89, 182, 0.35);
+    .mpv-item.primary {
+      background: #8e44ad;
+      color: #ffffff;
+    }
+
+    .mpv-res-grid .mpv-item {
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 6px;
+    }
+
+    @media (hover: hover) {
+      .mpv-item:hover,
+      .mpv-sheet-close:hover {
+        background: rgba(155, 89, 182, 0.4);
+      }
+
+      .mpv-item.primary:hover {
+        background: #a357c4;
+      }
+    }
+
+    .mpv-item:active {
+      background: rgba(155, 89, 182, 0.6);
+    }
+
+    .mpv-item:focus-visible,
+    .mpv-sheet-close:focus-visible {
+      outline: 2px solid #d7bde2;
+      outline-offset: 2px;
     }
 
     .mpv-item-label {
@@ -280,13 +388,54 @@
     }
 
     .mpv-item-tag {
-      font-size: 10px;
+      font-size: 10.5px;
       font-weight: 700;
-      color: #d7bde2;
-      background: rgba(142, 68, 173, 0.35);
-      padding: 1px 5px;
+      color: #e3cdec;
+      background: rgba(142, 68, 173, 0.4);
+      padding: 2px 5px;
       border-radius: 4px;
       flex-shrink: 0;
+    }
+
+    .mpv-item.primary .mpv-item-tag {
+      color: #ffffff;
+      background: rgba(0, 0, 0, 0.25);
+    }
+
+    /* Basık gömme iframe'leri: panel, frame'in kendi yüksekliğiyle sınırlı olduğu için her piksel listeye kalsın */
+    @media (max-height: 360px) {
+      .mpv-menu {
+        max-height: 100%;
+      }
+
+      .mpv-menu-header {
+        padding: 10px 8px 2px 16px;
+        font-size: 14px;
+      }
+
+      .mpv-menu-header::before {
+        top: 5px;
+      }
+
+      .mpv-sheet-close {
+        width: 32px;
+        height: 32px;
+      }
+
+      .mpv-menu-items {
+        gap: 6px;
+        padding: 4px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+      }
+
+      .mpv-res-grid {
+        gap: 6px;
+      }
+
+      .mpv-item {
+        min-height: 40px;
+        padding-block: 4px;
+        font-size: 14px;
+      }
     }
 
     .mpv-toast {
@@ -347,11 +496,16 @@
         </svg>
         <span class="mpv-badge">mpv</span>
       </button>
-      <div class="mpv-menu" popover="manual" aria-label="Select mpv resolution">
-        <div class="mpv-menu-header">
-          <span>Open in mpv</span>
+      <div class="mpv-scrim" popover="manual">
+        <div class="mpv-menu" role="dialog" aria-label="Choose how to open this video" tabindex="-1">
+          <div class="mpv-menu-header">
+            <span>Open in mpv</span>
+            <button type="button" class="mpv-sheet-close" aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="mpv-menu-items"></div>
         </div>
-        <div class="mpv-menu-items"></div>
       </div>
       <div class="mpv-toast" popover="manual" role="status" aria-live="polite"></div>
     </div>
@@ -1515,14 +1669,16 @@
     const rootEl = shadow.querySelector(".mpv-root");
     const triggerBtn = shadow.querySelector(".mpv-trigger");
     const badgeEl = shadow.querySelector(".mpv-badge");
+    const scrimEl = shadow.querySelector(".mpv-scrim");
     const menuEl = shadow.querySelector(".mpv-menu");
+    const menuHeaderEl = shadow.querySelector(".mpv-menu-header");
     const menuItemsEl = shadow.querySelector(".mpv-menu-items");
     const toastEl = shadow.querySelector(".mpv-toast");
 
     const supportsPopover =
       typeof HTMLElement !== "undefined" &&
       "popover" in HTMLElement.prototype &&
-      typeof menuEl.showPopover === "function";
+      typeof scrimEl.showPopover === "function";
 
     function showPopoverSafe(el) {
       if (!supportsPopover || !el.isConnected) return;
@@ -1556,7 +1712,7 @@
     }
 
     /**
-     * Menü veya bildirim kutusunu butonun konumuna göre hizalar;
+     * Bildirim kutusunu butonun konumuna göre hizalar (menü alttan açılan paneldir, konumu CSS'ten gelir);
      * sol, sağ, üst ve alt ekran/iframe sınırlarından taşmasını otomatik engeller.
      */
     function positionOverlayPanel(panelEl) {
@@ -1584,15 +1740,6 @@
       const spaceAbove = anchorRect.top - GAP - EDGE_PAD;
       const spaceBelow = vh - anchorRect.bottom - GAP - EDGE_PAD;
       const openDown = spaceAbove < 180 && spaceBelow > spaceAbove;
-
-      if (panelEl === menuEl) {
-        const directionalSpace = openDown ? spaceBelow : spaceAbove;
-        const allowedHeight =
-          directionalSpace >= 108
-            ? Math.min(300, Math.floor(directionalSpace))
-            : Math.max(84, Math.min(300, vh - EDGE_PAD * 2));
-        panelEl.style.maxHeight = `${allowedHeight}px`;
-      }
 
       // Doğal genişlik ve yüksekliği ölçmek için geçici olarak başlangıç noktasına al
       panelEl.style.left = `${EDGE_PAD}px`;
@@ -1631,16 +1778,69 @@
 
     function openMenu() {
       menuEl.classList.add("open");
+      scrimEl.classList.add("open");
       rootEl.classList.add("menu-open", "visible");
-      showPopoverSafe(menuEl);
-      positionOverlayPanel(menuEl);
+      showPopoverSafe(scrimEl);
+      menuItemsEl.scrollTop = 0;
+      menuEl.focus({ preventScroll: true });
     }
 
     function closeMenu() {
+      const hadFocus = menuEl.contains(shadow.activeElement);
       menuEl.classList.remove("open");
+      scrimEl.classList.remove("open");
       rootEl.classList.remove("menu-open");
-      hidePopoverSafe(menuEl);
+      sheetDrag = null;
+      menuEl.style.transform = "";
+      hidePopoverSafe(scrimEl);
+      if (hadFocus) triggerBtn.focus({ preventScroll: true });
     }
+
+    // Paneli başlığından aşağı sürükleyerek kapatma
+    let sheetDrag = null;
+    menuHeaderEl.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || ev.target.closest(".mpv-sheet-close")) return;
+      sheetDrag = { id: ev.pointerId, startY: ev.clientY, startedAt: ev.timeStamp, dy: 0 };
+      menuHeaderEl.setPointerCapture(ev.pointerId);
+    });
+    menuHeaderEl.addEventListener("pointermove", (ev) => {
+      if (sheetDrag?.id !== ev.pointerId) return;
+      sheetDrag.dy = Math.max(0, ev.clientY - sheetDrag.startY);
+      menuEl.style.transform = `translateY(${sheetDrag.dy}px)`;
+    });
+    menuHeaderEl.addEventListener("pointerup", (ev) => {
+      if (sheetDrag?.id !== ev.pointerId) return;
+      const { dy, startedAt } = sheetDrag;
+      const isFlick = dy > 24 && dy / Math.max(1, ev.timeStamp - startedAt) > 0.5;
+      sheetDrag = null;
+      menuEl.style.transform = "";
+      if (isFlick || dy > Math.min(90, menuEl.offsetHeight / 3)) closeMenu();
+    });
+    menuHeaderEl.addEventListener("pointercancel", () => {
+      sheetDrag = null;
+      menuEl.style.transform = "";
+    });
+
+    // Popover ekranda en üstte çizilse de olayları DOM'daki üst öğelere (oynatıcının kontrol çubuğu) kabarır.
+    // Burada durdurulur ki karartmaya dokunmak videoyu oynatmasın / duraklatmasın, tuşlar kısayol sayılmasın.
+    scrimEl.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (ev.target === scrimEl || ev.target.closest(".mpv-sheet-close")) closeMenu();
+    });
+    scrimEl.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Escape") closeMenu();
+    });
+    scrimEl.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.stopPropagation();
+        // Liste kaydırılamıyorsa tekerlek arkadaki sayfayı kaydırmasın
+        const canScroll = menuItemsEl.scrollHeight > menuItemsEl.clientHeight;
+        if (!canScroll || !menuItemsEl.contains(ev.target)) ev.preventDefault();
+      },
+      { passive: false }
+    );
 
     function hideToast() {
       toastEl.className = "mpv-toast";
@@ -1649,8 +1849,8 @@
 
     function repositionOpenPanels() {
       if (menuEl.classList.contains("open")) {
-        showPopoverSafe(menuEl);
-        positionOverlayPanel(menuEl);
+        // Oynatıcı butonu DOM'da taşıdıysa popover kapanmıştır; yeniden göster
+        showPopoverSafe(scrimEl);
       }
       if (toastEl.classList.contains("show")) {
         showPopoverSafe(toastEl);
@@ -1783,9 +1983,9 @@
       }
     }
 
-    function appendAndroidIntentLink(label, tag, href) {
+    function appendAndroidIntentLink(label, tag, href, primary = false) {
       const link = document.createElement("a");
-      link.className = "mpv-item";
+      link.className = primary ? "mpv-item primary" : "mpv-item";
       link.href = href;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -1830,7 +2030,7 @@
               ? "Some apps can't open this stream type. VLC works:"
               : `${currentPlayerLabel} may not open this stream type. VLC works:`;
         menuItemsEl.appendChild(note);
-        appendAndroidIntentLink("Open in VLC", "RECOMMENDED", altIntents.vlc);
+        appendAndroidIntentLink("Open in VLC", "RECOMMENDED", altIntents.vlc, true);
         const div = document.createElement("div");
         div.className = "mpv-menu-divider";
         menuItemsEl.appendChild(div);
@@ -1850,14 +2050,22 @@
         options.push({ value: "audio", label: "Audio Only", tag: "MP3/AAC" });
       }
 
+      // Çözünürlükler yan yana kutularda, diğer seçenekler tam genişlikte satırlarda durur
+      const gridEl = document.createElement("div");
+      gridEl.className = "mpv-res-grid";
+
       for (const opt of options) {
+        const isResolution = /^\d+$/.test(opt.value);
+        const itemClass = opt.value === "best" && !recommendVlc ? "mpv-item primary" : "mpv-item";
+        const parentEl = isResolution ? gridEl : menuItemsEl;
+        if (isResolution && !gridEl.isConnected) menuItemsEl.appendChild(gridEl);
         const directIntentUri = isAndroid ? (androidIntents?.[opt.value] || androidIntents?.best || "") : "";
 
         // Android üzerinde gerçek kullanıcı dokunuşuyla (user gesture) harici uygulamayı açmak için
         // doğrudan <a href="intent://..."> bağlantısı üret (Modern Web Guidance `html`: URL navigasyonu için <a>)
         if (isAndroid && directIntentUri) {
           const itemLink = document.createElement("a");
-          itemLink.className = "mpv-item";
+          itemLink.className = itemClass;
           itemLink.href = directIntentUri;
           itemLink.target = "_blank";
           itemLink.rel = "noopener noreferrer";
@@ -1877,13 +2085,13 @@
             }, 80);
           });
 
-          menuItemsEl.appendChild(itemLink);
+          parentEl.appendChild(itemLink);
           continue;
         }
 
         const itemBtn = document.createElement("button");
         itemBtn.type = "button";
-        itemBtn.className = "mpv-item";
+        itemBtn.className = itemClass;
         appendOptionLabels(itemBtn, opt.label, opt.tag);
 
         itemBtn.addEventListener("click", (ev) => {
@@ -1892,7 +2100,7 @@
           launchWithResolution(opt.value, opt.label);
         });
 
-        menuItemsEl.appendChild(itemBtn);
+        parentEl.appendChild(itemBtn);
       }
 
       // Android ek seçenek: Bare Browser'da "Open links in apps = Never" veya Gizli Sekme aktifse
@@ -1903,16 +2111,16 @@
         menuItemsEl.appendChild(divider);
 
         if (altIntents.vlc && !recommendVlc) {
-          appendAndroidIntentLink("Open in VLC", "VLC", altIntents.vlc);
+          appendAndroidIntentLink("Open in VLC", "", altIntents.vlc);
         }
         if (altIntents.chooser) {
-          appendAndroidIntentLink("Open with…", "APPS", altIntents.chooser);
+          appendAndroidIntentLink("Open with…", "", altIntents.chooser);
         }
 
         const shareBtn = document.createElement("button");
         shareBtn.type = "button";
         shareBtn.className = "mpv-item";
-        appendOptionLabels(shareBtn, "Share Stream to App…", "SHARE");
+        appendOptionLabels(shareBtn, "Share Stream to App…", "");
         shareBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -1935,7 +2143,10 @@
       hideToast();
       await withDeadline(refreshPlayerLabel(/Android/i.test(navigator.userAgent)), 1500, null);
       const menuHeaderLabel = shadow.querySelector(".mpv-menu-header span");
-      if (menuHeaderLabel) menuHeaderLabel.textContent = `Open in ${currentPlayerLabel}`;
+      if (menuHeaderLabel) {
+        // Android'de ilk seçenek zaten "Open in <oynatıcı>" yazar; başlık onu tekrarlamasın
+        menuHeaderLabel.textContent = /Android/i.test(navigator.userAgent) ? "Open video" : `Open in ${currentPlayerLabel}`;
+      }
 
       // Arka plandan bu videonun mevcut çözünürlüklerini ve (Android ise) hazır intent:// linklerini sorgula
       let heights = [2160, 1440, 1080, 720, 480, 360];

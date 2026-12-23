@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
-Gerçek Chromium (Headless Chrome) üzerinde mobil/dar ekran ve iframe taşma (clipping) E2E testi.
+Gerçek Chromium (Headless Chrome) üzerinde alttan açılan seçim paneli (bottom sheet) E2E testi.
 
 Doğrulanan senaryolar:
-1. Buton sol kenardayken (örn. tranimeizle mobil görünümü, 350x420) menünün sol kenardan kesilmemesi.
+1. Buton sol kenardayken (350x420) panelin ekranın altına yapışık, ortalı ve kesilmeden açılması.
 2. JWPlayer / Plyr kontrol ikonları videodan SONRA (asenkron) ve CSS `order` ile eklendiğinde
    `▶ mpv` butonunun otomatik olarak sağdaki ayar/tam ekran ikonlarının yanına geçmesi.
 3. Çok basık 16:9 mobil iframe (320x180) + `overflow: hidden` + `transform: translateY(0)` altında
-   Top Layer (`popover="manual"`) sayesinde menünün hiçbir kenardan kesilmemesi ve tıklanabilir kalması.
-4. Sayfanın en üstündeki mobil oynatıcıda (390x780, video yüksekliği 210px, `.html5-video-player { overflow: hidden }`)
-   menünün aşağı doğru açılırken oynatıcının `overflow: hidden` sınırına takılmaması.
+   Top Layer (`popover="manual"`) sayesinde panelin kesilmemesi ve listenin sonuna kaydırılabilmesi.
+4. Sayfanın en üstündeki mobil oynatıcıda (390x780) panelin oynatıcının değil ekranın altından açılması.
+5. Geniş masaüstü ekranında (1280x720) panelin dar ve ortalı kalması.
+6. Karartmaya tıklama (oynatıcıya ulaşmadan), ✕, Escape ve aşağı sürükleme ile kapanma.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -49,12 +51,15 @@ def pick_free_port() -> int:
 
 
 def build_test_html(content_js_code: str) -> str:
-    # Chrome uzantı API'sini Android mobil senaryosuyla taklit et (4 öğe + Share butonu üretir)
+    # Chrome uzantı API'sini Android mobil senaryosuyla taklit et (4 öğe + VLC, Open with ve Share üretir)
     mock_chrome = """
     window.chrome = {
       runtime: {
         onMessage: { addListener: () => {} },
         sendMessage: async (msg) => {
+          if (msg && msg.type === "GET_VIDEO_RESOLUTIONS" && window.mockDesktop) {
+            return { ok: true, isAndroid: false, mode: "direct", heights: [2160, 1440, 1080, 720, 480, 360] };
+          }
           if (msg && msg.type === "GET_VIDEO_RESOLUTIONS") {
             return {
               ok: true,
@@ -69,6 +74,10 @@ def build_test_html(content_js_code: str) -> str:
               },
               streamUrls: {
                 best: "https://cdn.example.com/master.m3u8"
+              },
+              altIntents: {
+                vlc: "intent://cdn.example.com/master.m3u8#Intent;scheme=https;package=org.videolan.vlc;type=video/*;end",
+                chooser: "intent://cdn.example.com/master.m3u8#Intent;scheme=https;type=video/*;end"
               }
             };
           }
@@ -208,19 +217,21 @@ def build_test_html(content_js_code: str) -> str:
       const trigger = shadow.querySelector(".mpv-trigger");
       const menu = shadow.querySelector(".mpv-menu");
 
-      trigger.click();
-      await new Promise((r) => setTimeout(r, 60));
-      await waitFrames(2);
+      window.playerClicks = 0;
+      mount.firstElementChild.addEventListener("click", () => {{ window.playerClicks++; }});
+
+      await window.openSheet();
 
       const triggerRect = trigger.getBoundingClientRect();
       const menuRect = menu.getBoundingClientRect();
       const items = [...shadow.querySelectorAll(".mpv-item")];
+      const list = shadow.querySelector(".mpv-menu-items");
       const firstItemRect = items[0].getBoundingClientRect();
 
       // Görsel kesilme (overflow: hidden clipping) testi:
-      // Menü gerçekten Top Layer'daysa, menünün sol-orta ve sağ-orta noktalarında elementFromPoint host'u görür!
-      const probeLeftX = Math.round(menuRect.left + 14);
-      const probeRightX = Math.round(menuRect.right - 14);
+      // Panel gerçekten Top Layer'daysa, sol ve sağ kenarına yakın noktalarda elementFromPoint host'u görür!
+      const probeLeftX = Math.round(menuRect.left + 20);
+      const probeRightX = Math.round(menuRect.right - 20);
       const probeY = Math.round(firstItemRect.top + firstItemRect.height / 2);
 
       const outerHitLeft = document.elementFromPoint(probeLeftX, probeY);
@@ -228,21 +239,62 @@ def build_test_html(content_js_code: str) -> str:
       const shadowHitLeft = shadow.elementFromPoint(probeLeftX, probeY);
       const shadowHitRight = shadow.elementFromPoint(probeRightX, probeY);
 
+      // Son öğeye kaydırarak ulaşılabiliyor mu?
+      list.scrollTop = list.scrollHeight;
+      const lastRect = items[items.length - 1].getBoundingClientRect();
+      const lastHit = shadow.elementFromPoint(lastRect.left + 20, lastRect.top + lastRect.height / 2);
+      const lastItemReachable =
+        lastRect.bottom <= window.innerHeight && items[items.length - 1].contains(lastHit);
+      list.scrollTop = 0;
+
       return {{
         vw: window.innerWidth,
         vh: window.innerHeight,
         triggerLeft: triggerRect.left,
-        triggerRight: triggerRect.right,
         menuLeft: menuRect.left,
         menuRight: menuRect.right,
         menuTop: menuRect.top,
         menuBottom: menuRect.bottom,
         menuWidth: menuRect.width,
         menuHeight: menuRect.height,
+        minItemHeight: Math.min(...items.map((i) => i.getBoundingClientRect().height)),
+        itemCount: items.length,
+        lastItemReachable,
         outerHitLeftIsHost: outerHitLeft === host,
         outerHitRightIsHost: outerHitRight === host,
         shadowHitLeftInsideMenu: Boolean(shadowHitLeft && menu.contains(shadowHitLeft)),
         shadowHitRightInsideMenu: Boolean(shadowHitRight && menu.contains(shadowHitRight)),
+      }};
+    }};
+
+    window.sheetParts = function() {{
+      const shadow = document.querySelector("[data-mpv-control-host]").shadowRoot;
+      return {{
+        shadow,
+        menu: shadow.querySelector(".mpv-menu"),
+        scrim: shadow.querySelector(".mpv-scrim"),
+      }};
+    }};
+
+    window.openSheet = async function() {{
+      const {{ shadow, menu, scrim }} = window.sheetParts();
+      shadow.querySelector(".mpv-trigger").click();
+      for (let i = 0; i < 100 && !menu.classList.contains("open"); i++) {{
+        await new Promise((r) => setTimeout(r, 20));
+      }}
+      await Promise.all([scrim, menu].flatMap((el) => el.getAnimations()).map((a) => a.finished));
+      await waitFrames(2);
+      const r = menu.getBoundingClientRect();
+      const c = shadow.querySelector(".mpv-sheet-close").getBoundingClientRect();
+      return {{ top: r.top, left: r.left, closeX: c.left + c.width / 2, closeY: c.top + c.height / 2 }};
+    }};
+
+    window.sheetState = function() {{
+      const {{ menu, scrim }} = window.sheetParts();
+      return {{
+        open: menu.classList.contains("open"),
+        shown: scrim.matches(":popover-open"),
+        playerClicks: window.playerClicks
       }};
     }};
   </script>
@@ -255,7 +307,6 @@ class MiniCDP:
     """Basit WebSocket/CDP istemcisi (harici Python paketi gerektirmez)."""
 
     def __init__(self, ws_url: str):
-        import base64
         import hashlib
         from urllib.parse import urlparse
 
@@ -347,27 +398,28 @@ class MiniCDP:
             pass
 
 
-def assert_menu_fully_visible(label: str, r: dict) -> None:
-    assert r["menuWidth"] >= 150, f"[{label}] Menu too narrow: {r}"
-    assert r["menuHeight"] >= 80, f"[{label}] Menu too short: {r}"
-    assert r["menuLeft"] >= 6, f"[{label}] Menu clipped on LEFT! {r}"
-    assert r["menuRight"] <= r["vw"] - 6, f"[{label}] Menu clipped on RIGHT! {r}"
-    assert r["menuTop"] >= 6, f"[{label}] Menu clipped on TOP! {r}"
-    assert r["menuBottom"] <= r["vh"] - 6, f"[{label}] Menu clipped on BOTTOM! {r}"
+def assert_sheet_docked(label: str, r: dict) -> None:
+    assert abs(r["menuBottom"] - r["vh"]) <= 1, f"[{label}] Sheet not docked to the bottom edge: {r}"
+    assert r["menuTop"] >= 0, f"[{label}] Sheet clipped on TOP! {r}"
+    assert r["menuLeft"] >= 0 and r["menuRight"] <= r["vw"], f"[{label}] Sheet overflows sideways! {r}"
+    assert abs((r["menuLeft"] + r["menuRight"]) / 2 - r["vw"] / 2) <= 1, f"[{label}] Sheet not centred: {r}"
+    assert abs(r["menuWidth"] - min(r["vw"], 480)) <= 1, f"[{label}] Unexpected sheet width: {r}"
+    assert r["minItemHeight"] >= (40 if r["vh"] <= 360 else 48), f"[{label}] Touch targets too small: {r}"
+    assert r["itemCount"] == 7 and r["lastItemReachable"], f"[{label}] Last option cannot be reached: {r}"
     assert r["outerHitLeftIsHost"] and r["shadowHitLeftInsideMenu"], (
-        f"[{label}] Left side of menu visually clipped by ancestor overflow! {r}"
+        f"[{label}] Left side of sheet visually clipped by ancestor overflow! {r}"
     )
     assert r["outerHitRightIsHost"] and r["shadowHitRightInsideMenu"], (
-        f"[{label}] Right side of menu visually clipped by ancestor overflow! {r}"
+        f"[{label}] Right side of sheet visually clipped by ancestor overflow! {r}"
     )
     print(
-        f"  [PASS] {label}: menu=[{r['menuLeft']:.0f}..{r['menuRight']:.0f} x "
-        f"{r['menuTop']:.0f}..{r['menuBottom']:.0f}] inside {r['vw']}x{r['vh']} (unclipped in Top Layer)"
+        f"  [PASS] {label}: sheet=[{r['menuLeft']:.0f}..{r['menuRight']:.0f} x "
+        f"{r['menuTop']:.0f}..{r['menuBottom']:.0f}] inside {r['vw']}x{r['vh']}"
     )
 
 
 def main() -> None:
-    print("=== Running Mobile Viewport & Overflow Clipping UI Tests (Headless Chrome) ===")
+    print("=== Running Bottom Sheet Layout & Dismissal UI Tests (Headless Chrome) ===")
     chrome_bin = find_chrome_binary()
     if not chrome_bin:
         print("  [SKIP] Google Chrome / Chromium not found; skipping headless UI geometry test.")
@@ -425,40 +477,94 @@ def main() -> None:
                     break
                 time.sleep(0.1)
 
+            shot_dir = os.environ.get("STM_SCREENSHOT_DIR")  # Görsel kontrol için isteğe bağlı ekran görüntüsü
+
+            def evaluate(expression: str):
+                res = cdp.call(
+                    "Runtime.evaluate",
+                    {"expression": expression, "awaitPromise": True, "returnByValue": True},
+                )
+                assert "exceptionDetails" not in res, res["exceptionDetails"]
+                return res["result"].get("value")
+
+            def mouse(kind: str, x: float, y: float) -> None:
+                held = kind != "mouseReleased"
+                cdp.call(
+                    "Input.dispatchMouseEvent",
+                    {"type": kind, "x": x, "y": y, "button": "left", "buttons": int(held), "clickCount": 1},
+                )
+
             def run_case(width: int, height: int, scenario: str) -> dict:
                 cdp.call(
                     "Emulation.setDeviceMetricsOverride",
                     {"width": width, "height": height, "deviceScaleFactor": 2, "mobile": True},
                 )
-                res = cdp.call(
-                    "Runtime.evaluate",
-                    {
-                        "expression": f"window.runScenario({json.dumps(scenario)})",
-                        "awaitPromise": True,
-                        "returnByValue": True,
-                    },
-                )
-                return res["result"]["value"]
+                result = evaluate(f"window.runScenario({json.dumps(scenario)})")
+                if shot_dir:
+                    png = cdp.call("Page.captureScreenshot", {"format": "png"})["data"]
+                    Path(shot_dir, f"{scenario}-{width}x{height}.png").write_bytes(base64.b64decode(png))
+                return result
 
-            # Test 1: Kullanıcının bildirdiği tranimeizle mobil sol kenar kesilme senaryosu (350x420)
             r1 = run_case(350, 420, "left_edge_button")
-            assert_menu_fully_visible("Scenario 1 (Button forced to far-left on 350x420 mobile iframe)", r1)
+            assert_sheet_docked("Scenario 1 (Button forced to far-left on 350x420 mobile iframe)", r1)
 
-            # Test 2: Asenkron JWPlayer kontrol barı + CSS flex `order` -> buton sağ tarafa yerleşmeli
+            # Asenkron JWPlayer kontrol barı + CSS flex `order` -> buton sağ tarafa yerleşmeli
             r2 = run_case(350, 420, "async_jwplayer_order")
             assert r2["triggerLeft"] > 175, f"Expected trigger to move to right half of JWPlayer bar, got: {r2}"
-            assert_menu_fully_visible("Scenario 2 (Async JWPlayer flex order -> right-side button + menu)", r2)
+            assert_sheet_docked("Scenario 2 (Async JWPlayer flex order -> right-side button)", r2)
 
-            # Test 3: Çok basık 16:9 mobil iframe (320x180) + overflow: hidden + transform
             r3 = run_case(320, 180, "cramped_16_9_iframe")
-            assert_menu_fully_visible("Scenario 3 (Cramped 320x180 16:9 mobile iframe with overflow:hidden)", r3)
+            assert_sheet_docked("Scenario 3 (Cramped 320x180 iframe with overflow:hidden + transform)", r3)
 
-            # Test 4: Sayfanın en üstündeki mobil video (390x780, player height 205px, aşağı açılma)
             r4 = run_case(390, 780, "top_of_page_youtube")
-            assert r4["menuTop"] > 200, f"Expected menu to open downward below top-of-page player: {r4}"
-            assert_menu_fully_visible("Scenario 4 (Top-of-page mobile video opening downward over overflow:hidden)", r4)
+            assert_sheet_docked("Scenario 4 (Top-of-page mobile video, sheet docked to the screen)", r4)
 
-            print("All 4 mobile viewport & Top-Layer overflow scenarios passed!\n")
+            evaluate("window.mockDesktop = true")
+            r5 = run_case(1280, 720, "cramped_16_9_iframe")
+            assert_sheet_docked("Scenario 5 (Wide desktop viewport, all resolutions)", r5)
+            evaluate("window.mockDesktop = false")
+
+            # Kapatma yolları: gerçek fare / klavye olaylarıyla
+            closed = {"open": False, "shown": False, "playerClicks": 0}
+            run_case(390, 780, "top_of_page_youtube")
+
+            mouse("mousePressed", 195, 100)  # karartmanın arkasında oynatıcı var
+            mouse("mouseReleased", 195, 100)
+            state = evaluate("window.sheetState()")
+            assert state == closed, f"Scrim tap must close the sheet without reaching the player: {state}"
+
+            pos = evaluate("window.openSheet()")
+            mouse("mousePressed", pos["closeX"], pos["closeY"])
+            mouse("mouseReleased", pos["closeX"], pos["closeY"])
+            state = evaluate("window.sheetState()")
+            assert state == closed, f"Close button must close the sheet: {state}"
+
+            evaluate("window.openSheet()")
+            for kind in ("keyDown", "keyUp"):
+                cdp.call("Input.dispatchKeyEvent", {"type": kind, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})
+            state = evaluate("window.sheetState()")
+            assert state == closed, f"Escape must close the sheet: {state}"
+
+            pos = evaluate("window.openSheet()")
+            x, y = pos["left"] + 60, pos["top"] + 20
+            mouse("mousePressed", x, y)
+            mouse("mouseMoved", x, y + 10)
+            time.sleep(0.3)  # yavaş ve kısa sürükleme: panel yerine dönmeli
+            mouse("mouseReleased", x, y + 10)
+            state = evaluate("window.sheetState()")
+            assert state["open"], f"A short drag must not close the sheet: {state}"
+            snapped_top = evaluate("window.sheetParts().menu.getBoundingClientRect().top")
+            assert abs(snapped_top - pos["top"]) <= 1, f"Sheet did not snap back: {snapped_top} vs {pos}"
+
+            mouse("mousePressed", x, y)
+            mouse("mouseMoved", x, y + 60)
+            mouse("mouseMoved", x, y + 140)
+            mouse("mouseReleased", x, y + 140)
+            state = evaluate("window.sheetState()")
+            assert state == closed, f"Dragging the header down must close the sheet: {state}"
+            print("  [PASS] Sheet closes via scrim tap, close button, Escape and drag-down; clicks never reach the player")
+
+            print("All bottom sheet layout & dismissal scenarios passed!\n")
         finally:
             if cdp:
                 cdp.close()
